@@ -472,6 +472,9 @@ e.g., up to one or two maps per allocation.
 
 The default value is 65530.
 
+This limit and its sysctl also apply to NOMMU kernels, which track mappings
+with the same per-process VMA count.
+
 
 mem_profiling
 ==============

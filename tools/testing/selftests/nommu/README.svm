@@ -1,0 +1,745 @@
+SVM UML test
+============
+
+Build nommu_svm_test with the SVM plugin from scripts/gcc-plugins and the
+same GCC version that built that plugin:
+
+  mkdir -p /tmp/svm-selftests
+  make -C tools/testing/selftests/nommu OUTPUT=/tmp/svm-selftests \
+    SVM_PLUGIN=/path/to/build/scripts/gcc-plugins/svm_plugin.so \
+    /tmp/svm-selftests/nommu_svm_test
+
+Run the resulting static PIE in a single-CPU NOMMU SAS UML guest with
+CONFIG_UML_SVM_TABLE enabled. It emits TAP and returns KSFT_SKIP on a kernel
+without the SVM root helper. The access translation unit is instrumented;
+the small raw-syscall and direct-table reader runtime is not. This isolates
+the plugin and kernel contract while libc bootstrap support is integrated.
+
+The current fixture uses the x86_64 syscall ABI and an era-2 SVM ELF note.
+The runtime establishes a 48-byte fixture TCB with ARCH_SET_FS and installs
+its root with PR_SVM_INSTALL_L1_TLS. It checks that a root query and a failed
+installation leave bootstrap mmap physical, then tests VA mmap after successful
+installation. It exercises private and shared anonymous fork, including eight
+sequential child lifetimes, a child's private mremap, private-file fork, and
+middle-page unmap/reuse while the parent retains its original page. A ramfs
+MAP_SHARED file fork checks that the child update reaches both the parent's
+mapping and the file backing. Head-trimmed private backing and eight concurrent
+children also exercise fork ownership and mm switching.
+It does not cover every donor mapping sequence or full libc.
+
+The aggregate-zero regression uses the 40-byte empty-constructor store emitted
+by mallocng free_meta. The plugin translates fixed-size empty-constructor
+stores up to 4 KiB through the size-aware helper; other aggregate operations
+remain outside this focused test's coverage.
+
+The scalar-access check also exercises atomic builtins on SVM addresses:
+1/2/4/8-byte load/store, exchange, fetch-add, compare-exchange success and
+failure (including an SVM expected pointer), legacy __sync operations, and
+atomic flag clear/test-and-set. Their memory operands need translation before
+GCC lowers the builtins during RTL expansion. Memory-order arguments and the
+atomic instructions remain the compiler's responsibility. This is not a
+cross-process futex or full atomic-operation matrix.
+
+Repeatable CI gate
+------------------
+
+  python3 tools/testing/selftests/nommu/svm_ci.py \
+    --build-dir /absolute/build/path --output /absolute/results/path \
+    --cc gcc-13 --cxx g++-13
+
+The script merges config.svm into a fresh UML defconfig, builds the kernel
+and matching plugin, runs full KUnit at 1 GiB, and requires every SVM suite
+to pass without skips. It then builds the fixture with SVM_SELFTEST_INIT=1
+in its own output directory and boots it as PID 1 in a minimal hostfs root.
+Successful TAP 42/42 powers off the guest. This root needs no libc, Alpine
+archive or external userspace packages. Normal fixture builds still return
+an exit status to their caller. Keep init and normal builds in separate
+output directories because the startup compile option changes.
+
+After TLS root installation, VMAs carry the task's virtual ranges and NOMMU
+regions retain their backing addresses. The common Maple Tree finds free
+ranges; the shared VMA split/shrink transactions retain backing offsets via
+vm_pgoff. No architecture-private VA free list or syscall post-processing is
+used. The UML VMA KUnit case checks front removal followed by an interior
+split, backing-aware remote access and GUP, and reuse of the freed VA hole.
+Bootstrapping ELF, initial stack and TLS use native addresses until the SVM
+root is installed. The fixture tests private and shared anonymous fork;
+all donor shared-file sequences and full COW accounting remain later
+integration steps. Passing this gate does not certify those features.
+
+Forced writable GUP and remote writes to private file overlays first replace
+shared/direct backing, without granting the user VMA write permission. The
+backing-only GUP transaction retains the caller's mmap read lock. Allocation
+runs outside nommu_region_sem; publication rechecks ownership while holding
+that semaphore exclusively. Kernel readers hold the region semaphore until
+copying or pinning, while UML's nonpreemptible usercopy observes the complete
+IRQ-serialized replacement. NOWAIT GUP returns EAGAIN if copying or waiting
+would be needed. Forced writes cannot override a read-only shared mapping.
+The focused UML table suite checks GET/PIN at a nonzero file offset, private
+mapping/file isolation, unchanged read-only permissions, NOWAIT contention
+and writable shared mappings.
+
+UML enables lazy region COW for exact-bounded anonymous private writable
+VMAs without external page references or bootstrap/native-alias flags.
+Pinned, bootstrap, file-backed and WIPEONFORK mappings retain eager copies.
+Fork retains the eligible region and marks both kernel-private PTE ranges
+COW; user-visible table entries still name the same aliases. User return
+maps COW aliases read-only. A user write fault copies the whole VMA, updates
+backing and aliases, and retries the unchanged instruction. The last sharer
+only clears COW and restores write access, without allocating.
+
+Kernel copy/clear and root-helper writes prepare private backing before
+writing. No-fault/atomic writes needing COW return their residual before
+modifying bytes. Callers holding a lock that prevents fault preparation must
+pre-resolve COW. Blocking preparation refreshes aliases so direct alias
+atomics can retry before user return. Retained mremap moves preserve COW;
+growth copies the region before exposing a new tail. The affected UML KUnit
+suite checks sharing/allocation, fault and kernel write isolation, no-fault
+failure, last-sharer reuse, retained moves and pin/bootstrap exclusions.
+ARM storage does not enable this capability. Full COW accounting, broader
+failure injection and the remaining ARM runtime integration are still open.
+
+An SVM anonymous VMA may grow beyond its original backing capacity while
+keeping the same VA. The kernel reserves the larger Maple range, copies data
+into zeroed contiguous backing, prepares every required L2 page, then replaces
+translations and releases the old region. Allocation or collision failure
+keeps the old targets and VMA unchanged. The table KUnit case injects an L2
+allocation failure across a root boundary before retrying successfully. A
+separate UML KUnit case checks native/SVM total_vm accounting and a pinned old
+page surviving backing replacement. Physical contiguity and file growth beyond
+retained capacity remain separate constraints.
+
+Whole anonymous VMAs may move with MREMAP_MAYMOVE or MREMAP_FIXED.
+The fixed-move fixture also shrinks into an adjacent occupied destination,
+checks the surviving neighbour and verifies revocation of both old pages. Common VMA
+duplication and Maple gap/reservation APIs prepare the destination, and the
+existing range-unmap transaction handles a fixed destination's replacement.
+After destination publication, the common Maple erase API removes the whole
+source range; its documented allocation retry cannot return an error. Under
+memory pressure that final erase may wait for allocation. Tests check copied
+and retained backing, accounting, unchanged neighbors, reuse of the old VA,
+partial destination replacement, invalid flags and overlapping source ranges.
+The fixed-move OOM fixture forces backing allocation failure before the
+destination can be unmapped and checks that both source and occupied
+destination retain their data. Later Maple Tree or page-table preparation
+failures still need independent rollback coverage.
+Private file VMAs without custom vm_ops may also move within their retained
+backing capacity. The destination VMA retains a file reference before the old
+VMA is released, and the common file interval-tree helpers publish its range.
+The file-move fixture trims the source head to create a nonzero-offset suffix,
+closes the descriptor, checks that unsupported growth preserves both source
+and occupied destination, then moves that suffix into part of the destination.
+It checks backing identity, retained private writes, unchanged file data and
+the neighboring mapping. File growth past capacity, custom vm_ops, sub-VMA
+moves and MREMAP_DONTUNMAP remain separate work.
+
+The VA placement fixture checks page-rounded mmap hints, MAP_FIXED_NOREPLACE
+with and without MAP_FIXED, EEXIST without changing the old mapping, rejection
+of an unaligned fixed address and a fixed request outside the table window.
+MAP_FIXED replacement removes the old range through that same transaction
+before taking the backing-region lock and allocating new memory. The fixture
+replaces the middle page, checks fresh zero data and unchanged survivors, then
+checks that unaligned and NOREPLACE failures preserve the replacement. Native
+and bootstrap NOMMU mappings retain their existing fixed-map restrictions.
+
+The common VMA limit excludes the last native page when the table window ends
+past ULONG_MAX, so an exclusive VMA end cannot wrap. The page-table boundary
+KUnit case checks this on the native word size, including ARM32's top window.
+
+File-backed SVM VMAs use the same split transaction, retaining references to
+the original NOMMU region rather than dividing its physical allocation. The
+file interval tree is updated around each change of bounds and file offset.
+Three cases check partial unmap, fixed replacement, and two read-only VMAs
+sharing one backing region, including access after closing the file descriptor
+and removing the other mapping. Private stores must not change file data.
+Suffix mremap must reject expansion beyond its remaining backing capacity.
+Backing pages removed from one split VMA remain allocated until the region's
+last reference goes away; fine-grained reclamation is a later step.
+
+The private svm-uml workflow's explicit kernel-core scope runs the shared MMU
+VMA, full core KUnit, plugin guest and native syscall gates, plus ARM storage.
+It reports that APK/system/LTP gates were not run. The default all scope and
+the full migration workflow retain those required userspace gates.
+
+The range-unmap fixture crosses a hole between two VMAs, splits both endpoint
+VMAs, checks the retained boundary data, repeats the now-empty unmap and then
+removes the remaining VMAs in one range. SVM uses the same gather/detach/tree
+transaction as MMU for this operation, with NOMMU backing teardown afterward.
+
+--reuse-build validates and runs an existing kernel/plugin configuration;
+it does not establish a fresh build. Logs, kernel.config, KUnit JSON,
+metadata.json and summary.json are retained in --output. Run where UML's
+ptrace operations are permitted. The private GitHub Actions workflow retains these
+files on the runner even when a gate fails. This gate covers the kernel/plugin contract;
+Alpine/musl packaging, ARM/Buildroot, LTP and broader runtime have separate
+gates.
+
+Invalid low native pointers are recovered through UML's shared kernel nofault
+accessors. The fixture requires execve with an unmapped native filename to
+return EFAULT; it must not panic the guest.
+
+Alpine package/runtime CI
+-------------------------
+
+  python3 tools/testing/selftests/nommu/svm_userspace_ci.py \
+    --kernel /absolute/path/linux --aports /absolute/path/aports \
+    --output /absolute/results/path
+
+The userspace gate runs a digest-pinned Alpine build container, compiles a
+matching plugin, builds/signs six APKs with a task-local test key, verifies
+and installs musl-nommu from its signed local repository, and builds the
+retained static/dynamic malloc and pthread smokes through svm-gcc. A small
+libc-free PID-1 init uses vfork/exec/wait to run these four programs and
+powers off only on success. Its data contains no runtime relocations.
+Normal host invocation returns KSFT_SKIP without executing guest programs.
+The init is an explicit make target, not part of normal selftest discovery.
+
+The workflow uses the exact kernel binary from its successful kernel step;
+the validated private aports action revision and Alpine image are pinned.
+The parallel APK producer performs the fresh build/signature checks and exports
+only source-free files. The consumer uses --reuse-userspace after checking the
+same kernel source, plugin, musl overlay, recipe and UAPI contract. The fresh
+build evidence and signing key remain on the producer's private runner; the
+run-scoped host-local handoff excludes private keys. Local --reuse-userspace
+also skips the container build and by itself does not prove a fresh Docker build.
+Pass --uapi with this kernel's headers_install
+include directory to populate the SDK's Linux/architecture UAPI headers.
+Broader apps, ARM, LTP and upstream review remain separate gates.
+Full CI migration
+=================
+
+svm-controls.yml builds signed plain NOMMU packages from the same pinned
+recipes with the SVM profile disabled. Their normal musl/BusyBox packages
+also provide the MMU control. The private host-local handoff contains only
+rootfs archives and checksummed diagnostics, without signing keys. Consumers
+require their exact source commit and fresh clean package provenance in CI.
+No Actions artifact, cache, registry or public publication is involved.
+
+svm_control_ci.py builds five non-SVM kernels and runs eight runtime modes:
+MMU and plain runner under ptrace/seccomp, their time-travel/seccomp modes,
+and plain SAS under seccomp/zpoline. Require actual interception setup and
+the time-travel clocksource, six system checks and normal poweroff. Each mode
+also runs the retained UML getpid (1), signal (7), process/thread/file-I/O (11)
+and GDB (16) checks. Plain NOMMU records GDB as 16 skips because private fork
+is unavailable; NX and zpoline page-zero skips remain explicit. MMU GDB must
+execute all 16 checks. The driver verifies each TAP plan, numbered result,
+per-program exit status and guest completion, keeping skip reasons separately.
+The signed control rootfs includes normal tests and, for MMU, GDB from Alpine
+with the matching locally built musl debug package. Runtime hashes before and
+after dependency installation must agree, and source/binary hashes and install
+logs accompany the private handoff. The normal
+Alpine MMU BusyBox supplies ash; its NOMMU variant supplies hush. This extends
+the control mode coverage; the old 46-case SVM donor suite, full LTP and apps
+remain separate migration work.
+Only the zpoline container receives SYS_RAWIO; the other controls retain normal
+Docker capabilities. Each consumer builds separately and keeps local evidence.
+
+The ordinary NOMMU mmap (6) and mremap (8) suites also run in every control
+mode, checking their MMU/plain NOMMU expectations. On NOMMU hostfs the shared
+file mremap case is an explicit skip because it needs contiguous ramfs backing;
+the other mapping cases must execute. These programs use the normal control
+libc and do not test SVM addresses; those remain in the separate plugin fixture.
+
+svm_matrix_ci.py carries the six legacy KUnit profiles: MMU, MMU time-travel,
+plain NOMMU runner, runner time-travel, plain SAS, and SVM SAS. Plain profiles
+explicitly disable SVM. --scope all-configs enumerates tracked .kunitconfig
+files and records the legacy exclusions in inventory.json. --scope aggregate
+is the shorter bring-up gate; it does not replace that full inventory.
+
+svm_arm_ci.py --profile carry-rootfs runs only the current ARM initramfs's
+fork-isolation and split-stack tests on the pinned SVM donor kernel. Its rootfs
+hash and kernel commit must match the manifest. This comparison does not
+certify user execution on the integrated kernel. --profile storage continues
+the integrated ARM page-table KUnit gate.
+
+.github/workflows/svm-full.yml runs these configurations and the private
+core/Alpine gates on Docker self-hosted runners. Evidence stays in persistent
+local directories. The signed musl/BusyBox APK build runs in a parallel private
+producer job and passes a source-free handoff through a private Docker-host
+bind mount to the core job. The handoff contains SDK/plugin, guest fixtures,
+the installed loader, signed APKs and a rootfs tar, but no private signing key.
+A source/recipe/plugin/UAPI contract and every file hash are checked before
+guest tests. The consumer
+reuses the packages and keeps the existing runtime gates; incomplete or stale
+handoffs fail the job. No Actions artifact, public publishing or shared cache
+is used.
+The independent benchmark job waits for the same run's kernel gate and APK
+producer. It imports the built kernel/UAPI and source-free APK handoff through
+read-only Docker-host mounts, checks the kernel SHA-256 and current source,
+recipe, plugin, UAPI and payload inventories, then repeats the signed userspace
+and rootfs guest checks. Netperf, iperf3, lmbench and nginx run there while the
+kernel job continues into LTP. A failed kernel or APK producer, absent handoff
+or mismatched source prevents benchmark success and issue #4 PASS.
+The pinned netperf source builds with the matching SVM GCC plugin, then runs
+TCP_STREAM and TCP_MAERTS at seven message sizes plus TCP_RR over the guest
+loopback in both SVM modes. Each of the 15 cases runs for 10 seconds. Raw output
+is retained with the private runner evidence; no throughput threshold is imposed.
+Pinned iperf3 3.21 builds with a small BSD-licensed compatibility patch that
+copies a union callback argument through instrumented memcpy; without that
+patch GCC lowers the aggregate call argument to a native pointer read. The
+guest runs 10-second forward and reverse loopback transfers in both SVM modes.
+Throughput is recorded without a threshold. The pinned lmbench-NoMMU source
+builds with the same SVM SDK and runs 13 select, syscall, vfork-process and
+bandwidth measurements per mode. The process measurements use ENOUGH=1000:
+the legacy ENOUGH=10000 sequence crashed the guest, while this shorter
+interval completed in both modes. Results remain in private runner evidence;
+the issue report records only pass counts because lmbench source restricts
+publication of measurements. Native/LKL and external network comparisons
+remain separate migration work.
+The pinned nginx 1.30.4 and OpenSSL 3.5.9 sources are checksum-verified
+against the retained aports recipes and built without source patches by the
+matching SVM SDK. The SVM GCC plugin translates small aggregate call-result
+stores, which OpenSSL uses for time and parameter structures. In both modes,
+nginx must run a master and four workers, BusyBox wget must retrieve the
+expected HTTP page, and the SVM OpenSSL client must verify an ephemeral
+self-signed localhost certificate and retrieve the expected HTTPS page. Four
+independent clients then send ten HTTP requests each. The guest checks each
+client's completion marker and exactly 40 new nginx access-log entries;
+process count, normal shutdown and zpoline trampoline are also checked. The
+guest uses 1 GiB because 128 MiB cannot reliably supply the order-9 FDPIC
+allocation under this load. The certificate and key exist only in private
+runner evidence; issue #4 receives the load count and pass/fail states. The
+native nginx 1.30.4/OpenSSL 3.5.9 worker/connection matrix passes 16/16 over
+isolated veth with verified HTTPS and normal shutdown; workflow/report wiring
+is present but has not run in GitHub Actions. The full SVM/control
+worker/CPU/connection matrix and nginx/openssl APK packaging remain pending.
+
+Inherited UML userspace tests
+----------------------------
+The signed-package lane also compiles tools/testing/selftests/um's getpid,
+signal, and legacy process/thread/file-I/O tests with the SVM musl wrapper.
+The libc-free PID-1 runner accepts one program path as an init argument, mounts
+procfs, reaps that child, records its actual exit status, and powers off. The
+host requires both the child's TAP plan and successful child/guest completion.
+Skipped checks remain distinct from passes (NOMMU does not provide MMU NX).
+The GDB script and targets retain the original selftest layout. The non-SVM
+control lane executes GDB on MMU; SVM guest GDB remains separate migration work.
+
+The inherited userspace probes deliberately use GNU constructor attributes,
+a volatile stack object, and check ENOSYS returned by the guest. Private CI
+waives only those three checkpatch warning types for selftests/um. All kernel
+files retain the normal warning gate. Human upstream review remains required.
+
+SAS native syscall coverage
+---------------------------
+The core lane also boots a libc-free, unmarked PID-1 probe with mem=64M. It
+checks getpid at the initial entry and on 512 separately allocated executable
+pages, then frees those mappings. The original 32 MiB configuration exposed
+missing interception in the prefix released by arch_mm_preinit. CI now uses
+64 MiB because the randomized host brk gap also needs flatmem page metadata;
+a large gap could otherwise exhaust 32 MiB before the probe even starts.
+Native syscall interception must work before any SVM runtime or TLS helper
+is installed. This explicit PID-1 target is not included
+in ordinary host selftest discovery.
+
+Optimized userspace regressions
+------------------------------
+The package lane also builds merged local/indirect bit-field probes at O0/O2/Os
+and bulk libc probes at O0/O2/Os/Oz, each as static and dynamic PIE. Access and
+caller remain separate translation units. The bit-field probes check stack
+identity, actual SVM VA field loads and global array offsets (6 programs,42 checks). Bulk probes check
+variable memset/memcpy/mempcpy/memmove, cross-page data and VA return values
+(8 programs,48 checks). The SDK disables implicit builtins to retain calls to
+instrumented libc rather than late native-address string instructions. This
+policy does not establish coverage of explicit builtins or all late-generated
+memory operations. Including static/dynamic libc fork, exec and posix_spawn
+from pthread/CLONE_VM stacks, the lane has 50 program variants,232 passes and
+one explicit NOMMU NX skip. The staged Alpine recipe appends the recorded
+musl-svm-spawn.diff overlay so the spawn assembly receives a native stack top.
+
+Installed BusyBox minimal system
+-------------------------------
+``svm_rootfs_ci.py`` downloads the pinned
+``svm-apks-v1-294e30d-323`` repository bundle. It checks the immutable manifest,
+complete SHA256SUMS list, repository key/index pins and package hashes before
+extraction. The rootfs builder verifies package signatures and installs the
+release musl-nommu and busybox-nommu APKs with ``--no-scripts``. It does not
+require an SVM ELF note or TCB-size marker. BusyBox must request the standard
+``/lib/ld-musl-x86_64.so.1`` interpreter provided by this rootfs; the guest
+boot smoke test validates that it can actually start. No ELF-note, TCB-size, or
+separate interpreter inspection is used as an acceptance gate. The duplicate
+rootfs-local BusyBox and musl package builds are removed.
+
+The separate SVM userspace regression job still builds the compiler plugin and
+test executables and runs its spawn, compiler and ABI cases. This test coverage
+is distinct from rootfs package assembly. Package integrity is checked through
+the signed APKs, pinned manifest and checksums; runtime behavior is checked by
+booting the guest and requiring all six TAP checks, its completion marker and
+normal poweroff. A previous diagnostic with the supplied release stalled before
+the first TAP case; the release-backed guest run must establish whether it works.
+
+The pinned SVM LTP release still requests the legacy ``/svm-loader.so`` PT_INTERP
+name. The isolated LTP ext4 test image currently supplies that as a symlink to
+the standard musl loader; the common rootfs has no such alias. The LTP producer
+task has been asked to update the release, after which the compatibility link
+and corresponding old-path check can be removed. ``--reuse-rootfs`` skips
+rebuilding the verified rootfs handoff and is recorded in metadata. Each
+extraction requires a fresh output directory.
+
+Nonvolatile memory-to-memory GIMPLE aggregate assignments are lowered to the
+existing instrumented libc memmove through a declaration without builtin
+identity. This prevents late native block copies while preserving exact-self
+assignment. Access translation stays in libc, so spans across pages do not
+assume contiguous physical backing. Eight O0/O2/Os/Oz static/dynamic probes
+check heap copies across page boundaries, exact-self copies and transfers to
+and from local storage (40 checks). Volatile aggregate accesses, nonempty
+constructors, aggregate call returns and explicit builtin closure remain
+separate coverage requirements.
+
+SAS syscall mode runtime
+-----------------------
+svm_sas_runtime_ci.py boots that installed system in two isolated Docker
+containers, first zpoline=0 and then zpoline=1. It requires the native seccomp
+filter log, the trampoline setup only in the latter mode, six system TAP
+checks, completion and normal shutdown. Each mode also runs a native PID1
+probe on 512 executable pages: it checks that syscall bytes stay raw for
+seccomp, change to call-rax for zpoline, and repeat calls still return PID1.
+The native probe uses mem=64M, as does a separate static SVM field/child-varargs
+probe exercising page-table aliases. Both retain their
+syscall/data checks; the larger boot budget accommodates host ASLR metadata.
+The full system retains 1 GiB: concurrent BusyBox exec needs larger contiguous
+allocations under the current NOMMU
+backing allocator. That limitation is not hidden as a successful 64 MiB system
+run. Only the zpoline container receives SYS_RAWIO
+for the zero-address trampoline; host sysctls and runner capabilities stay
+unchanged. Containers have no network, Docker socket or runner state, and are
+removed in a finally block, including timeouts and failed guests.
+
+The old SWMMU svm_direct alias option is not passed: the selected SVM table
+backend translates memory accesses in libc and does not enable that legacy
+alias implementation. An ignored command-line argument must not count as
+coverage. Plain runner/MMU and their time-travel conditions retain separate
+kernel/rootfs gates; these two SVM conditions do not certify those profiles.
+
+Forwarded va_list descriptors
+----------------------------
+The va_copy builtin may read/write a descriptor during RTL expansion. Its
+address operands are rebased with the existing size-aware SVM helper, using
+GCC's va_list type and argument types instead of architecture-specific sizes.
+A scalar va_list source remains a value; the builtin retains its ABI copy
+semantics and the descriptor contents remain unchanged. These helper calls
+stay outside same-page elision, like atomic builtin operands.
+
+Eight O0/O2/Os/Oz static/dynamic probes check independent copies of register
+and stack arguments, forwarded vfprintf with integer/string/FP arguments,
+and the same operations on a child stack with a real SVM VA descriptor
+(40 checks). This is not a complete matrix of target ABIs or other late
+compiler-generated accesses.
+
+Focused LTP migration
+---------------------
+svm_ltp_ci.py builds the pinned legacy LTP source with the same SVM SDK and
+plugin as the signed musl lane. Private inputs keep the GPL license, patch
+hashes and exact getpid01/getppid01/getuid01 inventory. The literal-length
+patch removes an implicit strlen-folding requirement in static initializers;
+it does not change a tested kernel result. Target configure probes use an
+explicit cross configuration; host tools retain HOSTCC=gcc.
+
+The runtime requires a matching signed musl loader and validated installed
+BusyBox rootfs, then runs the three instrumented programs in the guest. Each
+completion code and LTP summary must agree:100+1+1 passes, no failures,
+broken tests, skips or warnings, followed by normal guest shutdown. A TBROK
+or TCONF is not counted as a pass. This restores the original focused
+inventory; the full syscalls inventory, profile-specific exclusions and
+MMU/plain/native comparisons remain further migration work.
+
+External full-syscall release
+----------------------------
+The full syscall suite is built and published by the external
+``thehajime/ltp`` release producer. Linux CI downloads the pinned x86_64
+archive, manifest and checksum, then imports them with
+``svm_ltp_release_payload.py``. This repository no longer carries the five
+full-suite compatibility patches or a local full-suite source builder.
+
+The pinned release preserves the complete 1552-label selection, including
+labels unsupported by NOMMU. Artifact import checks release provenance, archive contents, selection
+digest and executable inventory. It validates x86_64 ELF structure and accepts
+the standard musl interpreter; SVM ELF notes and TCB-size markers are not
+release acceptance conditions. A successful import does not certify runtime
+support: Kirk reports per-profile pass, skip, fail, broken and warning counts
+in the separate runtime gate. See ``svm_ltp_payload.rst`` for the local import
+command and release pin details.
+
+Prebuilt syscall-suite runtime
+-----------------------------
+svm_ltp_suite_image.py combines that release-verified payload with a matching installed
+signed BusyBox/musl rootfs. The image builder stages files on its container
+filesystem before mke2fs, avoiding NFS symlink size inconsistencies. It reads
+all files/links back from the ext4 image, checks contents and ordinary modes,
+and inspects image inodes for privilege bits and the LTP home UID/GID.
+It never mounts a host loop device or executes a target program. Intended
+guest privilege bits are applied inside the image only.
+
+This is an LTP scaffold with root/bin/daemon/ltp/nobody accounts, devpts,
+ramfs-backed /dev/shm, loopback, proc/sysfs and cgroup2. It does not supply a
+complete Alpine base or the old application environment.
+The consumer supplies a private 512 MiB UBD scratch image as
+LTP_DEV=/dev/ubdb; --scratch-mib changes its size or disables it with zero.
+The guest can format this disposable image without exposing a host device.
+Missing environment requirements remain explicit runtime failures or configuration
+results; they must not be silently removed from the selection.
+
+Example::
+
+  python3 svm_ltp_fs_tools.py --userspace /path/to/userspace-evidence \
+    --uapi /path/to/headers_install/include --output /path/to/fs-build \
+    --export /path/to/fs-tools
+  python3 svm_ltp_suite_image.py --payload /path/to/ltp-payload \
+    --userspace /path/to/userspace-evidence \
+    --rootfs-evidence /path/to/rootfs-evidence --fs-tools /path/to/fs-tools \
+    --output /path/to/ltp-image
+  python3 svm_ltp_suite_ci.py --payload /path/to/ltp-payload \
+    --userspace /path/to/userspace-evidence --kernel /path/to/linux \
+    --image-evidence /path/to/ltp-image --kirk /path/to/pinned-kirk \
+    --mode seccomp --output /path/to/runtime-evidence
+
+The optional filesystem-tool producer builds SVM mke2fs from the official
+e2fsprogs 1.47.2 archive/hash retained by Buildroot. Its seven-file handoff
+contains the executable, mkfs.ext2/ext4 links, configuration and license texts.
+svm_ltp_fs_tools.py --payload /path/to/fs-tools --userspace /path/to/userspace-evidence
+verifies the handoff without a compiler or source checkout. The image builder
+checks its SDK/loader contract and every installed file; its manifest hash is
+recorded with the image. The build host never executes target utilities.
+
+Kirk must be a clean checkout of e65b84ba00de6e5b6bdb63d5259490d7f9d460b8.
+svm_kirk_run.py registers the UML channel through Kirk's discovery API before
+argument parsing. Target commands travel over the UML console in a Docker
+container without networking or a Docker socket. Only zpoline receives
+SYS_RAWIO. The ext4 base is read-only; each runtime directory gets a private
+UBD disk overlay. This disk mechanism is separate from SVM private-memory COW.
+
+The legacy skip file is copied unchanged from the pinned legacy CI and checked
+by hash: its 50 regex patterns exclude 71 labels. The same donor's driver adds
+NOMMU and mode-specific exclusions, leaving 1477 selected labels in each SVM
+SAS mode. The clone06 shared-result-IPC marker is required, retaining those
+clone cases as in the fixed legacy artifact. Each label, effective pattern
+and exclusion reason is retained in runtime metadata. --run-pattern
+creates an explicitly partial run. --no-legacy-exclusions requests all 1552
+labels, including the old exclusions. The legacy time budgets are retained:
+one hour per execution (Kirk's default) and 225 minutes per suite, with
+LTP_TIMEOUT_MUL=1. An initial 60-second trial stopped inotify09 before its
+declared 180-second runtime; that incomplete result remains a failed trial.
+
+The consumer compares result names with the exact requested inventory, rejects
+missing/duplicate/unrequested results, checks assertion totals against Kirk's
+summary and propagates exit/status/failure/broken/warning inconsistencies.
+TCONF assertions stay in skipped counts. Every boot must stop normally and
+remove its container. An outer cleanup also handles Kirk process timeouts.
+Console logs, per-boot stop records, Kirk JSON and a RUNNING/PASS/FAIL summary
+remain in private runtime evidence. The full-suite scaffold run is a separate
+gate from the existing three-program CI and does not certify all old profiles.
+The private UML job builds the independent payload/tools/image and runs both
+complete SVM mode selections sequentially. Parallel runs caused a timing-sensitive
+futex_wait_bitset01 overrun under runner load; the same label passed in isolation.
+Docker removal-in-progress responses are retried before cleanup is judged failed.
+Each consumer has its own Kirk temporary root. The aggregate report includes both
+mode counts in issue 4, retains interrupted/not-run states and rejects partial
+or contradictory success summaries. Other legacy LTP profiles and workloads
+remain separate migration work.
+The issue report records whether KUnit used aggregate or all-configs inventory.
+
+ARM protected bootstrap
+-----------------------
+
+CONFIG_ARM_SVM_TABLE attaches the ARM arena to common NOMMU VMAs from FDPIC
+exec onward. The loader and pre-TLS mmap calls receive native pointers while
+VMAs and PTEs use the ARM virtual window. Common VM_SVM_NATIVE_ALIAS preserves
+those early pointer identities; NOMMU reuses the otherwise unavailable MMU
+userfaultfd-WP bit, so this also works with 32-bit flags. PR_GET_SVM_L1_TABLE
+publishes the read-only root, PR_SVM_PHYS2VIRT proves unique span ownership,
+and PR_SVM_INSTALL_L1_TLS validates/stores the root at the registered TP slot.
+Only successful TLS installation enables virtual results from future mmap.
+ARM fork remains separately disabled until PA/register/TLS repair exists.
+
+PR_SVM_PHYS2VIRT with arg5=0 preserves the existing source conversion. The
+PR_SVM_PHYS2VIRT_CURRENT bit in arg5 explicitly requests an inverse of known
+current physical backing; it never retries inherited history or guesses an
+address class. ARM retains its default history-first rule; UML keeps its
+legacy alias path for flag0 and bypasses it for CURRENT. Both CURRENT paths
+prove uniqueness and the whole owning VMA/region/PTE span. Other flag bits
+return EINVAL. Output follows ordinary owned-usercopy provenance; callers
+must not treat this as a new output-pointer or private-cache epoch protocol.
+ARM word helpers validate the complete output before writing any bytes, so a
+later-page hole cannot produce a partial word on EFAULT.
+
+The PMSAv8 user bank always covers the current instruction, writable exception
+stack frame and read-only/XN table arena, including the final 32-byte prefix
+header. The lower prefix, unrelated kernel memory and IO receive no user
+coverage. Remaining slots contain physical backing selected from a bounded
+per-thread MRU of canonical VMA addresses. Every slow return revalidates these
+addresses against current VMAs/backing under mmap_lock and nommu_region_sem,
+then disables IRQs before dropping locks and publishing the snapshot on UP.
+Fast IRQ return only reinstalls that snapshot. No saved PA permission survives
+unmap or backing replacement.
+
+A precise physical data/instruction miss can select an owned VMA and retry the
+native instruction. The faulting bank is captured before enabling IRQs; an
+already resident permission denial stays SIGSEGV. The prospective snapshot must
+actually contain the fault address, preventing retry loops on slot shortage or
+unrepresentable overlaps. Pending signals reach return-work before preparing a
+new frame; an impossible return snapshot forces exit with SIGSEGV. The hardware
+basic exception frame remains pinned even when data or code slots are evicted.
+Stack handoff, conflicting/ambiguous aliases and broader IRQ/copy concurrency
+still require integration review.
+
+ARM scalar, bulk, clear and checksum usercopy validate permissions and translate
+virtual pointers using common VMAs/PTEs. Bootstrap mappings and live registered
+physical pins accept checked native aliases. Table/header pages allow reads
+only. Copies use nonblocking locks where needed, so atomic/nofault callers or
+lock contention can return a residual. Common registry and pin-token ownership,
+release and teardown have separate focused tests; ARM fork stays disabled.
+
+Canonical VA faults have checked Thumb16/32 scalar and block fallback, signed
+and shifted-register forms, encoding-ordered dual transfers, IT state and Thumb
+PC loads. Word LDA/STL use one aligned access with acquire/release barriers.
+Unsafe SP/writeback forms and exclusive-monitor emulation remain rejected.
+Word/byte/half LDREX/STREX and LDAEX/STLEX can instead repair a uniquely owned,
+contiguous canonical base-to-access span and retry with unchanged PC/IT/data/
+status. The hardware manages the monitor; a retried store-exclusive fails after
+exception return. Writable private backing is prepared before a load-exclusive.
+SP/PC operands, status/base/data aliases that would change input semantics,
+ambiguous backing, misalignment and unrelated MMFAR fail before register commit.
+
+With procfs mounted, /proc/svm/lazy_pa_translation accepts off/on/diag or 0/1/2
+(default diag). It reports excl_va_repairs and historical data_pa_repairs,
+excl_pa_repairs, exec_pa_repairs and usercopy_pa_repairs. Its scope is
+exclusive-native-retry and inherited-source-use. Changed historical addresses
+are resolved against the child's immutable history and current mapping; stale
+sources fail before native fallback. Scalars and loaded payload words are not
+scanned for pointers. Execute-only instruction fetch and saved-PC repair use
+VM_EXEC permission. Identity mappings continue through native MPU refill.
+Policy off disables changed-PA ARM fault/usercopy repairs and canonical
+exclusive-base repair; ordinary canonical transfers remain available. Common
+GUP and remote-access helpers use their explicit target mm and normalize its
+history independently of this ARM fault/usercopy policy and its counters.
+
+The internal fork-frame planner accepts explicit entry descriptors, validates
+the declared fork/clone instruction layout, and stages bounded frame repairs
+before committing them. The module-registry request provides REGISTER_ENTRY
+and UNREGISTER_ENTRY for explicit FORK/CLONE5 entry declarations. Registration
+requires the owning cookie/module_start, an explicit code source interval and
+zero unrelated fields. It checks current executable mapping ownership and the
+supported instruction layout; this is a process ABI declaration. It does not
+discover entries or authenticate a compiler. Rows are bounded, rechecked on
+lookup, invalidated by mapping/module changes and checked during child clone.
+A paired local libc prototype emits these declarations; its full distribution
+build remains separate validation. copy_thread now calls an all-component
+coordinator for eligible private SVM children. Joint staging checks the complete
+TCB, child TID destinations, declared frame records, the full entry stub and
+hardware scratch against retained entry/PC/LR code in canonical and physical
+coordinates. The coordinator allocates before locking, selects the original
+saved-PC continuation through child history and the cloned registry, and stages
+joint state and signal actions before either commit. Signal transport commits
+first; joint TLS/TID/frame repair publishes any fresh kernel anchor stamp last.
+Missing declarations or late action failures leave TCB, registers, stamp,
+candidate cache and actions unchanged. Kernel-worker entries and CLONE_VM skip
+private-child preparation. Backend fork and final readiness remain disabled;
+common registry/pin eligibility gates also still prevent actual private fork.
+
+A separate FDPIC signal-action plan rebases inherited physical handler pointers
+and normalizes restorer descriptors to current child PAs. Already-canonical
+handlers preserve their identity for get_user and sigaction retrieval. The plan
+accepts read-only descriptors and never changes their bytes or permissions.
+Explicit PA_SLOT relocation must already have repaired their code/GOT payloads; fields still needing repair are
+refused. Descriptor/code reads must not overlap pending joint writes or future
+hardware scratch. A failed signal stage requires arm_svm_child_plan_discard()
+before either commit; the focused tests force both commits after discarding to
+check that no stale plan writes occur. This is descriptor transport only:
+SAVE_STACK inheritance, active/nested signal-frame repair, full delivery/return
+ABI integration, private libc/libgcc caches, ARM COW and final readiness
+publication remain open. Bounded task-altstack use preserves raw identity and
+separates owned membership from writable placement. Fresh fixed-TCB anchors
+require re-proved ordinary segment bounds, a child-owned header and a stable
+even full64 sequence; unsuitable hints remain invalid. These components do not
+enable ARM private-mm fork.
+
+A bounded task-owned ledger records successful legacy/RT signal setup after the
+final register check and consumes only an exact successful sigreturn match. It
+retains the actual selected frame address/top, interrupted SP, schema size and
+raw pre-delivery altstack state, including SS_AUTODISARM. Failed setup clears
+provisional metadata. Overflow, reused storage, unknown/failed/non-LIFO returns
+and inherited unresolved clone contexts leave sticky uncertainty without
+changing delivery or return results. A private-mm child precheck refuses any
+retained or uncertain context. A minimal ARM pre-MM hook now checks the parent
+before copy_mm can copy mappings or change COW state; copy_thread and joint
+staging retain defensive checks. Ordinary CLONE_VM/CLONE_THREAD or a
+new stack pointer does not prove absence of inherited context. The ledger never
+prunes by pending signals, stack-address ordering or guessed user bytes.
+Unnotified longjmp leaves obligations retained until successful exec or exit;
+no abandonment API or active-frame repair is provided. Task records are distinct
+from mm-shared module/mapping rows. This discovery/refusal prerequisite does not
+complete signal inheritance, altstack transport, SAVE_STACK or fork readiness.
+
+SVM futex keys use canonical per-mm identity for private mappings and physical
+identity for shared mappings. Original inherited pointers and canonical/user
+aliases must identify the same owned mapping. ARM atomics use checked current
+backing and trylocks; they do not allocate while holding bucket locks. The
+sleeping write-preparation path waits for mapping/region locks, prepares private
+backing outside the region lock and revalidates before retry. Native NOMMU
+keeps its physical keys; MMU callers retain their fault-in path. Focused key and
+ARM atomic tests do not establish full PI/requeue scheduling or UML atomic/COW
+coverage.
+
+The explicit nommu_svm_futex_test target exercises one real UML fork/COW
+FUTEX_WAKE_OP_PRIVATE operation. The child increments its private word while
+the parent checks unchanged canaries before releasing the child. Build it with
+SVM_PLUGIN set to the matching GCC plugin, SVM_SELFTEST_INIT=1 for a guest PID1,
+and SVM_FUTEX_UAPI pointing to headers installed from this kernel. It reuses the
+existing access/start objects. Run the binary as guest init with FUTEX enabled;
+its one TAP case must pass and power down in each zpoline mode. It is an explicit
+focused target and does not change the existing 42-case runtime inventory.
+
+The storage profile compiles svm_arm_raw_exec.S with SVM_MPU_PROBE. It verifies
+root/header retrieval and direct table walks, physical-to-virtual ownership,
+TP/TLS registration, canonical-pointer uname/write, denied kernel-pointer write
+and PTE revocation after munmap. Seven vfork children must reach their selected
+probe and die with SIGSEGV on code writes, kernel reads, stack execution, root
+writes, unmapped physical backing, header writes and lower-prefix reads. Run
+these before new mappings can reuse the intentionally unmapped backing page.
+A raw transfer fixture exercises actual exception return. A separate 32-mapping
+fixture exceeds the 16 hardware slots, reads physical data after eviction and
+branches to an evicted explicitly executable anonymous mapping and back.
+
+PR_SVM_GET_CYCLES retains the donor 0x53764d0b READ/REBASE interface.
+Only CPU_V7M with the explicit CPU DT svm,dwt-cyccnt boolean and a usable
+DWT CYCCNT enables it. The donor extension assumes a counter running no faster than 1 GHz;
+it detects ambiguous wraps using a three-second sample-gap limit and returns
+sticky EOVERFLOW until REBASE. Wall-clock timestamps detect gaps and never
+supply the reported cycles. No capability means ENODEV for valid requests.
+Unknown actions/reserved arguments fail EINVAL; invalid owned writable u64
+output fails EFAULT before counter state changes. All copies occur outside
+the raw spinlock. SVM_DEBUG_SELFTEST, off by default, enables the donor gap
+injection action only in a developer build. The DWT transition cases exercise
+the actual backend update function without MMIO; the no-DT helper case checks
+ENODEV, strict arguments, a full eight-byte page-crossing copy, and no partial
+write through a missing second PTE. These cases do not establish functioning
+DWT hardware, clock calibration or a hardware timing result.
+
+The parent must report SVM_ARM_HELPERS_PASS, SVM_ARM_THUMB_PASS,
+SVM_ARM_CLONE_GATE_PASS, SVM_ARM_REFILL_PASS, SVM_ARM_EXCLUSIVE_PASS and
+SVM_ARM_MPU_PROBES_PASS_7, reject the invalid ABI note and halt. The raw
+bootstrap publishes only the minimal helper state; it does not
+carry complete fork lineage for every VMA. Its fork, clone and clone3 probes
+must therefore all be rejected with the inactive-runtime, incomplete-bootstrap,
+missing compiler-frame or missing-lineage errno. Thirty-eight ARM table cases,
+seventeen historical instruction/helper cases, twenty-seven frame/child-state
+cases, eight signal-frame ledger cases, ten signal-GOT cases, eleven COW cases,
+four ARM futex cases, three DWT extension state cases, five common futex key
+cases, ten common table cases, twenty-one registry cases, three pin cases and
+one sequence case must pass without failures or skips. The mapping test
+also verifies eviction, unmap revocation and backing replacement at the same
+VA while retaining the old page to prevent accidental PA reuse. These small
+tests do not complete ARM COW, nested interrupts, stack migration, fork, signals
+or current-header Buildroot/native/shared application validation.
+
+Local interactive ARM shell
+----------------------------
+
+The ARM NOMMU selftest init normally halts after its two upstream tests. For
+manual inspection, run `svm_arm_ci.py` with `--profile nommu-selftests` and
+`--interactive-shell`; the runner keeps QEMU serial attached to the terminal,
+records `serial.log`, and enters the SVM-tagged carry rootfs BusyBox after the
+tests. Type `exit` to return to the init process and halt. This is a manual
+runtime probe, not an additional CI gate. The complete command and artifact
+arguments are in
+[`svm-integration-7.4/LOCAL-RUNTIME-SHELL.md`](../../../../../collaboration-notes/svm-integration-7.4/LOCAL-RUNTIME-SHELL.md) in the superproject's collaboration notes.
