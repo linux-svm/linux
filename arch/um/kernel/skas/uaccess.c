@@ -50,7 +50,7 @@ static pte_t *maybe_map(unsigned long virt, int is_write)
 
 	if ((pte == NULL) || !pte_present(*pte) ||
 	    (is_write && !pte_write(*pte))) {
-		err = handle_page_fault(virt, 0, is_write, 1, &dummy_code);
+		err = handle_page_fault(virt, 0, is_write, 0, 1, &dummy_code);
 		if (err)
 			return NULL;
 		pte = virt_to_pte(current->mm, virt);
@@ -223,7 +223,7 @@ long strnlen_user(const char __user *str, long len)
 	int count = 0, n;
 
 	if (!access_ok(str, 1))
-		return -EFAULT;
+		return 0;
 	n = buffer_op((unsigned long) str, len, 0, strnlen_chunk, &count);
 	if (n == 0)
 		return count + 1;

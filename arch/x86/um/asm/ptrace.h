@@ -16,6 +16,15 @@ enum {
 #define __FRAME_OFFSETS /* Needed to get the register macros */
 #include <asm/ptrace-generic.h>
 
+#define arch_has_single_step() (IS_ENABLED(CONFIG_MMU) || \
+			       (IS_ENABLED(CONFIG_UML_NOMMU_SAS) && \
+				IS_ENABLED(CONFIG_NOMMU_SWMMU)))
+
+#if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_64BIT)
+int uml_nommu_finish_single_step(int sig, int code,
+				 struct uml_pt_regs *regs);
+#endif
+
 #define user_mode(r) UPT_IS_USER(&(r)->regs)
 
 #define PT_REGS_AX(r) UPT_AX(&(r)->regs)

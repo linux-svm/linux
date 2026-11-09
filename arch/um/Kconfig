@@ -284,6 +284,15 @@ config KASAN_SHADOW_OFFSET
 	  set to a large value. On low-memory systems, try 0x7fff8000, as it fits
 	  into the immediate of most instructions, improving performance.
 
+config UML_NOMMU_SAS
+	bool "NOMMU single address space support"
+	depends on !MMU
+	default n
+	help
+	  Run NOMMU userspace in the UML host address space. This mode provides
+	  the host mapping model needed by software virtual memory aliases.
+	  Leave this disabled to use the standard NOMMU userspace runner.
+
 endmenu
 
 source "arch/um/drivers/Kconfig"

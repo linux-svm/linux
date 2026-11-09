@@ -11,6 +11,11 @@
 #define CORE_DUMP_USE_REGSET
 #define ELF_FDPIC_CORE_EFLAGS  0
 
+#if defined(CONFIG_X86_64) && defined(CONFIG_UML_NOMMU_SAS)
+void um_sas_setup_new_exec(void);
+#define arch_setup_new_exec um_sas_setup_new_exec
+#endif
+
 #ifdef CONFIG_X86_32
 
 #define R_386_NONE	0
@@ -156,6 +161,9 @@
 struct linux_binprm;
 extern int arch_setup_additional_pages(struct linux_binprm *bprm,
 	int uses_interp);
+struct elf_fdpic_params;
+extern int elf_arch_finalize_exec(struct elf_fdpic_params *exec_params,
+				  struct elf_fdpic_params *interp_params);
 
 extern unsigned long um_vdso_addr;
 #define AT_SYSINFO_EHDR 33

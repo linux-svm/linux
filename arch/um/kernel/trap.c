@@ -4,12 +4,16 @@
  */
 
 #include <linux/mm.h>
+#include <linux/mman.h>
+#include <linux/nommu_swmmu.h>
 #include <linux/sched/signal.h>
 #include <linux/hardirq.h>
 #include <linux/module.h>
 #include <linux/uaccess.h>
 #include <linux/sched/debug.h>
 #include <asm/current.h>
+#include <asm/ptrace.h>
+#include <asm/sas-trap.h>
 #include <asm/tlbflush.h>
 #include <arch.h>
 #include <as-layout.h>
@@ -38,11 +42,13 @@ static void show_segv_info(struct uml_pt_regs *regs)
 	printk(KERN_CONT "\n");
 }
 
+#ifndef CONFIG_UML_NOMMU_SAS
 static void bad_segv(struct faultinfo fi, unsigned long ip)
 {
 	current->thread.arch.faultinfo = fi;
 	force_sig_fault(SIGSEGV, SEGV_ACCERR, (void __user *) FAULT_ADDRESS(fi));
 }
+#endif
 
 void fatal_sigsegv(void)
 {
@@ -55,6 +61,7 @@ void fatal_sigsegv(void)
 	 */
 	os_dump_core();
 }
+
 
 /**
  * segv_handler() - the SIGSEGV handler
@@ -72,12 +79,44 @@ void segv_handler(int sig, struct siginfo *unused_si, struct uml_pt_regs *regs,
 {
 	struct faultinfo * fi = UPT_FAULTINFO(regs);
 
+#ifdef CONFIG_UML_NOMMU_SAS
+#ifdef CONFIG_64BIT
+	if (sas_zpoline_invalid_syscall(regs, unused_si, mc))
+		return;
+#endif
+
+	/* SWMMU user instructions may live above the normal NOMMU range. */
+	if (sas_user_ip(UPT_IP(regs)))
+		regs->is_user = 1;
+#endif
+
 	if (UPT_IS_USER(regs) && !SEGV_IS_FIXABLE(fi)) {
 		show_segv_info(regs);
+#ifdef CONFIG_UML_NOMMU_SAS
+		/*
+		 * This host fault cannot be fixed by UML. Relay it through the
+		 * NOMMU userspace trampoline so the guest process receives it.
+		 * Returning directly leaves the host context at the faulting
+		 * instruction and repeats the same SIGSEGV indefinitely.
+		 */
+		relay_signal(sig, unused_si, regs, mc);
+#else
 		bad_segv(*fi, UPT_IP(regs));
+#endif
 		return;
 	}
-	segv(*fi, UPT_IP(regs), UPT_IS_USER(regs), regs, mc);
+	if (segv(*fi, UPT_IP(regs), UPT_IS_USER(regs), regs, mc) > 0) {
+#ifdef CONFIG_UML_NOMMU_SAS
+		/* Retry a repaired alias through the normal userspace entry path. */
+		nommu_relay_signal(mc);
+#endif
+		return;
+	}
+
+#ifdef CONFIG_UML_NOMMU_SAS
+	/* NOMMU must relay the fault through its userspace signal trampoline. */
+	relay_signal(sig, unused_si, regs, mc);
+#endif
 }
 
 /*
@@ -91,6 +130,7 @@ unsigned long segv(struct faultinfo fi, unsigned long ip, int is_user,
 {
 	int si_code;
 	int err;
+	bool alias_recovered = false;
 	int is_write = FAULT_WRITE(fi);
 	unsigned long address = FAULT_ADDRESS(fi);
 
@@ -133,8 +173,33 @@ unsigned long segv(struct faultinfo fi, unsigned long ip, int is_user,
 		       address, ip);
 	}
 
+#ifdef CONFIG_NOMMU_SWMMU
+	/* Retry a user instruction after restoring a displaced host alias. */
+	if (is_user) {
+		unsigned int access = FAULT_EXEC(fi) ? PROT_EXEC :
+			(is_write ? PROT_WRITE : PROT_READ);
+
+		err = nommu_swmmu_recover_alias_fault(current->mm,
+						 address, access);
+		if (err > 0) {
+			alias_recovered = true;
+			goto out;
+		}
+
+		/* Invalid CR2 can result from executing a displaced code alias. */
+		if (ip != address) {
+			err = nommu_swmmu_recover_alias_fault(current->mm, ip,
+							     PROT_EXEC);
+			if (err > 0) {
+				alias_recovered = true;
+				goto out;
+			}
+		}
+	}
+#endif
+
 	if (SEGV_IS_FIXABLE(&fi))
-		err = handle_page_fault(address, ip, is_write, is_user,
+		err = handle_page_fault(address, ip, is_write, FAULT_EXEC(fi), is_user,
 					&si_code);
 	else {
 		err = -EFAULT;
@@ -172,13 +237,22 @@ out:
 	if (regs)
 		current->thread.segv_regs = NULL;
 
-	return 0;
+	return alias_recovered;
 }
 
 void relay_signal(int sig, struct siginfo *si, struct uml_pt_regs *regs,
 		  void *mc)
 {
 	int code, err;
+	bool single_step = false;
+
+#ifdef CONFIG_UML_NOMMU_SAS
+	/* !MMU specific part; detection of userspace */
+	/* mark is_user=1 when the IP is from userspace code. */
+	if (sas_user_ip(UPT_IP(regs)))
+		regs->is_user = 1;
+#endif
+
 	if (!UPT_IS_USER(regs)) {
 		if (sig == SIGBUS)
 			printk(KERN_ERR "Bus error - the host /dev/shm or /tmp "
@@ -186,17 +260,65 @@ void relay_signal(int sig, struct siginfo *si, struct uml_pt_regs *regs,
 		panic("Kernel mode signal %d", sig);
 	}
 
+#if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_64BIT)
+	single_step = uml_nommu_finish_single_step(sig, si->si_code, regs);
+#endif
+
+#ifdef CONFIG_NOMMU_SWMMU
+	/* Retry SIGILL if a displaced code alias has just been restored. */
+	if (sig == SIGILL &&
+	    nommu_swmmu_recover_alias_fault(current->mm, UPT_IP(regs),
+					    PROT_EXEC) > 0) {
+#ifdef CONFIG_UML_NOMMU_SAS
+		nommu_relay_signal(mc);
+#endif
+		return;
+	}
+#endif
+
+	/* if is_user==1, set return to userspace sig handler to relay signal */
+#ifdef CONFIG_UML_NOMMU_SAS
+	unsigned long fs_base = current->thread.regs.regs.gp[
+		FS_BASE / sizeof(unsigned long)];
+	unsigned long gs_base = current->thread.regs.regs.gp[
+		GS_BASE / sizeof(unsigned long)];
+
+	/*
+	 * SAS executes the guest directly in this host process.  A host signal
+	 * therefore carries the newest guest register image in its mcontext;
+	 * the saved task registers still describe the preceding kernel entry.
+	 * Save the interrupted user state before redirecting to userspace(),
+	 * which consumes current->thread.regs for guest signal delivery.
+	 */
+	memcpy(current->thread.regs.regs.gp, regs->gp,
+	       sizeof(current->thread.regs.regs.gp));
+	current->thread.regs.regs.gp[FS_BASE / sizeof(unsigned long)] = fs_base;
+	current->thread.regs.regs.gp[GS_BASE / sizeof(unsigned long)] = gs_base;
+	current->thread.regs.regs.faultinfo = regs->faultinfo;
+	UPT_SYSCALL_NR(&current->thread.regs.regs) = -1;
+	UPT_IS_USER(&current->thread.regs.regs) = 1;
+	nommu_relay_signal(mc);
+#endif
+
 	arch_examine_signal(sig, regs);
 
 	/* Is the signal layout for the signal known?
 	 * Signal data must be scrubbed to prevent information leaks.
 	 */
-	code = si->si_code;
+	code = single_step ? TRAP_TRACE : si->si_code;
 	err = si->si_errno;
 	if ((err == 0) && (siginfo_layout(sig, code) == SIL_FAULT)) {
 		struct faultinfo *fi = UPT_FAULTINFO(regs);
+		void __user *fault_address;
+
 		current->thread.arch.faultinfo = *fi;
-		force_sig_fault(sig, code, (void __user *)FAULT_ADDRESS(*fi));
+		fault_address = sig == SIGSEGV ?
+			(void __user *)FAULT_ADDRESS(*fi) :
+			(void __user *)UPT_IP(regs);
+		force_sig_fault(sig, code, fault_address);
+	} else if (err == 0 && sig == SIGTRAP && code == SI_KERNEL) {
+		/* x86 reports an INT3 breakpoint with this host siginfo. */
+		force_sig(sig);
 	} else {
 		printk(KERN_ERR "Attempted to relay unknown signal %d (si_code = %d) with errno %d\n",
 		       sig, code, err);

@@ -9,6 +9,7 @@
 
 #include <asm/elf.h>
 #include <linux/unaligned.h>
+#include <nommu-swmmu.h>
 #include <sysdep/faultinfo.h>
 
 #define __under_task_size(addr, size) \
@@ -35,7 +36,106 @@ static inline int __access_ok(const void __user *ptr, unsigned long size)
 	unsigned long addr = (unsigned long)ptr;
 	return __addr_range_nowrap(addr, size) && __under_task_size(addr, size);
 }
+#endif
 
+#ifdef CONFIG_NOMMU_SWMMU
+
+static inline bool
+um_nommu_swmmu_address(unsigned long address)
+{
+	return address >= UM_NOMMU_SWMMU_VA_BASE;
+}
+
+extern int nommu_swmmu_copy_to_user(void __user *address,
+				    const void *source,
+				    size_t size);
+
+extern int nommu_swmmu_copy_from_user(void *destination,
+				      const void __user *address,
+				      size_t size);
+extern bool nommu_swmmu_usercopy_requires_translation(unsigned long address);
+
+static inline __must_check unsigned long
+raw_copy_to_user(void __user *to,
+		 const void *from,
+		 unsigned long n)
+{
+	int ret;
+
+	if (!nommu_swmmu_usercopy_requires_translation((unsigned long)to)) {
+		memcpy((void __force *)to, from, n);
+		return 0;
+	}
+
+	ret = nommu_swmmu_copy_to_user(to, from, n);
+	if (ret != -EOPNOTSUPP)
+		return ret ? n : 0;
+
+	memcpy((void __force *)to, from, n);
+	return 0;
+}
+
+static inline __must_check unsigned long
+raw_copy_from_user(void *to,
+		   const void __user *from,
+		   unsigned long n)
+{
+	int ret;
+
+	if (!nommu_swmmu_usercopy_requires_translation((unsigned long)from)) {
+		memcpy(to, (const void __force *)from, n);
+		return 0;
+	}
+
+	ret = nommu_swmmu_copy_from_user(to, from, n);
+	if (ret != -EOPNOTSUPP)
+		return ret ? n : 0;
+
+	memcpy(to, (const void __force *)from, n);
+	return 0;
+}
+
+static inline unsigned long
+um_nommu_swmmu_clear_user(void __user *to, unsigned long n)
+{
+	static const unsigned char zeroes[PAGE_SIZE];
+	unsigned long address = (unsigned long)to;
+	unsigned long done = 0;
+
+	while (done < n) {
+		unsigned long cur = address + done;
+		unsigned long offset = cur & (PAGE_SIZE - 1);
+		unsigned long chunk = PAGE_SIZE - offset;
+		int ret;
+
+		if (chunk > n - done)
+			chunk = n - done;
+
+		ret = nommu_swmmu_copy_to_user((void __user *)cur, zeroes, chunk);
+		if (ret)
+			return n - done;
+
+		done += chunk;
+	}
+
+	return 0;
+}
+
+/*
+ * asm-generic/uaccess.h defines its direct-memset fallback only if this
+ * macro isn't defined. Do this before including that header.
+ */
+#define __clear_user um_nommu_swmmu_clear_user
+
+#endif /* CONFIG_NOMMU_SWMMU */
+
+#include <asm-generic/uaccess.h>
+
+/*
+ * Keep UML's fault-recovery nofault accessors available without MMU too.
+ * Override the asm-generic direct-dereference fallback after including it.
+ */
+#undef __get_kernel_nofault
 #define __get_kernel_nofault(dst, src, type, err_label)			\
 do {									\
 	int __faulted;							\
@@ -50,6 +150,7 @@ do {									\
 	current->thread.segv_continue = NULL;				\
 } while (0)
 
+#undef __put_kernel_nofault
 #define __put_kernel_nofault(dst, src, type, err_label)			\
 do {									\
 	int __faulted;							\
@@ -61,8 +162,5 @@ do {									\
 	barrier();							\
 	current->thread.segv_continue = NULL;				\
 } while (0)
-#endif
-
-#include <asm-generic/uaccess.h>
 
 #endif

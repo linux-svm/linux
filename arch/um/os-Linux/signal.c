@@ -21,6 +21,7 @@
 #include <um_malloc.h>
 #include <sys/ucontext.h>
 #include <timetravel.h>
+#include <linux/compiler_attributes.h>
 #include "internal.h"
 
 void (*sig_info[NSIG])(int, struct siginfo *, struct uml_pt_regs *, void *mc) = {
@@ -32,16 +33,18 @@ void (*sig_info[NSIG])(int, struct siginfo *, struct uml_pt_regs *, void *mc) = 
 	[SIGSEGV]	= segv_handler,
 	[SIGIO]		= sigio_handler,
 	[SIGCHLD]	= sigchld_handler,
+	[SIGSYS]	= sigsys_handler,
 };
 
 static void sig_handler_common(int sig, struct siginfo *si, mcontext_t *mc)
 {
-	struct uml_pt_regs r;
+	struct uml_pt_regs r = {};
 
 	r.is_user = 0;
+	if (mc)
+		get_regs_from_mc(&r, mc);
 	if (sig == SIGSEGV) {
 		/* For segfaults, we want the data from the sigcontext. */
-		get_regs_from_mc(&r, mc);
 		GET_FAULTINFO_FROM_MC(r.faultinfo, mc);
 	}
 
@@ -119,12 +122,10 @@ static void sig_handler(int sig, struct siginfo *si, mcontext_t *mc)
 
 static void timer_real_alarm_handler(mcontext_t *mc)
 {
-	struct uml_pt_regs regs;
+	struct uml_pt_regs regs = {};
 
 	if (mc != NULL)
 		get_regs_from_mc(&regs, mc);
-	else
-		memset(&regs, 0, sizeof(regs));
 	timer_handler(SIGALRM, NULL, &regs);
 }
 
@@ -180,6 +181,11 @@ static void sigusr1_handler(int sig, struct siginfo *unused_si, mcontext_t *mc)
 	uml_pm_wake();
 }
 
+__weak void sigsys_handler(int sig, struct siginfo *unused_si,
+			   struct uml_pt_regs *regs, void *mc)
+{
+}
+
 void register_pm_wake_signal(void)
 {
 	set_handler(SIGUSR1);
@@ -191,6 +197,7 @@ static void (*handlers[_NSIG])(int sig, struct siginfo *si, mcontext_t *mc) = {
 	[SIGILL] = sig_handler,
 	[SIGFPE] = sig_handler,
 	[SIGTRAP] = sig_handler,
+	[SIGSYS] = sig_handler,
 
 	[SIGIO] = sig_handler,
 	[SIGWINCH] = sig_handler,
@@ -201,15 +208,41 @@ static void (*handlers[_NSIG])(int sig, struct siginfo *si, mcontext_t *mc) = {
 	[SIGUSR1] = sigusr1_handler,
 };
 
-static void hard_handler(int sig, siginfo_t *si, void *p)
+#if !defined(CONFIG_MMU) && defined(CONFIG_UML_NOMMU_SAS)
+void os_x86_set_hostfs(void);
+int os_x86_arch_prctl(int pid, int option, unsigned long *arg2);
+#include <asm/prctl.h>
+#endif
+
+static void __attribute__((no_stack_protector))
+hard_handler(int sig, siginfo_t *si, void *p)
 {
 	ucontext_t *uc = p;
 	mcontext_t *mc = &uc->uc_mcontext;
+#if !defined(CONFIG_MMU) && defined(CONFIG_UML_NOMMU_SAS)
+	unsigned long interrupted_fs;
+
+	/*
+	 * A SIGSYS handler redirects execution to the syscall trampoline. Keep
+	 * the host FS base for that trampoline; the guest FS is restored when
+	 * returning to userspace. In particular, do not query it here: the
+	 * interrupted guest FS is not valid for host libc TLS accesses.
+	 */
+	if (sig != SIGSYS)
+		os_x86_arch_prctl(0, ARCH_GET_FS, (void *)&interrupted_fs);
+	os_x86_set_hostfs();
+#endif
+
 	int save_errno = errno;
 
 	(*handlers[sig])(sig, (struct siginfo *)si, mc);
 
 	errno = save_errno;
+
+#if !defined(CONFIG_MMU) && defined(CONFIG_UML_NOMMU_SAS)
+	if (sig != SIGSYS)
+		os_x86_arch_prctl(0, ARCH_SET_FS, (void *)interrupted_fs);
+#endif
 }
 
 void set_handler(int sig)

@@ -190,6 +190,7 @@ extern void check_host_supports_tls(int *supports_tls, int *tls_min);
 extern void get_host_cpu_features(
 	void (*flags_helper_func)(char *line),
 	void (*cache_helper_func)(char *line));
+extern int host_has_fsgsbase;
 
 /* mem.c */
 extern int create_mem_file(unsigned long long len);
@@ -212,11 +213,22 @@ extern void init_new_thread_signals(void);
 
 extern int os_map_memory(void *virt, int fd, unsigned long long off,
 			 unsigned long len, int r, int w, int x);
+extern int os_map_memory_file(void *virt, int fd, unsigned long long off,
+			unsigned long len, int r, int w, int x);
+extern int os_patch_memory_file(int fd, unsigned long long off,
+			       const void *expected, const void *replacement,
+			       unsigned int size);
 extern int os_protect_memory(void *addr, unsigned long len,
 			     int r, int w, int x);
 extern int os_unmap_memory(void *addr, int len);
+extern int os_reserve_memory(void *addr, unsigned long len, int replace);
 extern int os_drop_memory(void *addr, int length);
 extern int can_drop_memory(void);
+extern int os_arch_prctl(int pid, int option, unsigned long *arg);
+#ifdef CONFIG_UML_NOMMU_SAS
+extern long long host_fs;
+#endif
+
 
 void os_set_pdeathsig(void);
 
@@ -279,6 +291,7 @@ extern void os_idle_sleep(void);
 extern int os_timer_create(void);
 extern int os_timer_set_interval(int cpu, unsigned long long nsecs);
 extern int os_timer_one_shot(int cpu, unsigned long long nsecs);
+extern int os_timer_get_overrun(int cpu);
 extern void os_timer_disable(int cpu);
 extern long long os_persistent_clock_emulation(void);
 extern long long os_nsecs(void);
@@ -359,5 +372,22 @@ void os_local_ipi_disable(void);
 static inline void os_local_ipi_enable(void) { }
 static inline void os_local_ipi_disable(void) { }
 #endif /* CONFIG_SMP */
+
+/* seccomp.c */
+#ifdef CONFIG_MMU
+static inline int os_setup_seccomp(void)
+{
+	return 0;
+}
+#else
+extern int os_setup_seccomp(void);
+
+/* zpoline.c */
+extern int um_zpoline_enabled;
+extern void zpoline_patch_sigsys(struct siginfo *si);
+extern void zpoline_set_invalid_syscall_return(void *mc,
+					       unsigned long return_ip,
+					       unsigned long stack_pointer);
+#endif
 
 #endif
