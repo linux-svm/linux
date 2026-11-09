@@ -34,6 +34,10 @@ plugin_cxxflags	= -Wp,-MMD,$(depfile) $(KBUILD_HOSTCXXFLAGS) -fPIC \
 		  -ggdb -Wno-narrowing -Wno-unused-variable \
 		  -Wno-format-diag
 
+plugin_cxxflags-$(CONFIG_GCC_PLUGIN_SVM_ARM_ABI_OPTION) += \
+	-DSVM_PLUGIN_GCC_ARM_ABI_OPTION
+plugin_cxxflags += $(plugin_cxxflags-y)
+
 plugin_ldflags	= -shared
 
 plugin-single	:= $(foreach m, $(GCC_PLUGIN), $(if $($(m:%.so=%-objs)),,$(m)))
