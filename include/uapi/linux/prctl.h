@@ -3,6 +3,7 @@
 #define _LINUX_PRCTL_H
 
 #include <linux/types.h>
+#include <linux/svm_prctl.h>
 
 /* Values to pass as first argument to prctl() */
 

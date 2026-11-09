@@ -55,8 +55,10 @@ obj-y			:= filemap.o mempool.o oom_kill.o fadvise.o \
 			   mm_init.o percpu.o slab_common.o \
 			   compaction.o show_mem.o \
 			   interval_tree.o list_lru.o workingset.o \
-			   debug.o gup.o mmap_lock.o vma_init.o char-mem.o \
+			   debug.o gup.o mmap_lock.o vma_init.o vma_range.o char-mem.o \
 			   $(mmu-y)
+
+obj-$(CONFIG_SVM_PAGETABLE) += svm/
 
 # Give 'page_alloc' its own module-parameter namespace
 page-alloc-y := page_alloc.o

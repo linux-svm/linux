@@ -46,6 +46,7 @@
 #include <linux/syscall_user_dispatch.h>
 
 #include <linux/compat.h>
+#include <linux/svm_prctl.h>
 #include <linux/syscalls.h>
 #include <linux/kprobes.h>
 #include <linux/user_namespace.h>
@@ -2546,6 +2547,10 @@ SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,
 		return error;
 
 	error = 0;
+#ifdef CONFIG_SVM_USER_HELPERS
+	if ((option & ~0xff) == PR_SVM_BASE)
+		return arch_svm_prctl(option, arg2, arg3, arg4, arg5);
+#endif
 	switch (option) {
 	case PR_SET_PDEATHSIG:
 		if (!valid_signal(arg2)) {

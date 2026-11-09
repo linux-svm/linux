@@ -47,6 +47,12 @@
 #include <linux/vmalloc.h>
 #include <linux/kmemleak.h>
 #include <linux/wait_bit.h>
+#include <linux/svm_mmap.h>
+#include <linux/svm_share.h>
+#ifdef CONFIG_SVM_USER_MAPPINGS
+#include <linux/svm_pagetable.h>
+#include <linux/svm_pin.h>
+#endif
 
 #include <vdso/futex.h>
 
@@ -484,6 +490,89 @@ static u64 get_inode_sequence_number(struct inode *inode)
 	return get_object_id(&inode->i_sequence);
 }
 
+#ifdef CONFIG_SVM_USER_MAPPINGS
+bool futex_svm_mm(struct mm_struct *mm)
+{
+	return mm && svm_mmap_enabled(mm);
+}
+
+/* Caller holds mmap_lock and nommu_region_sem throughout coordinate lookup. */
+static int futex_svm_coordinates(struct mm_struct *mm, unsigned long address,
+				 unsigned int size, bool write,
+				 unsigned long *va, unsigned long *pa)
+{
+	struct svm_pagetable *pt = mm->svm_pagetable;
+	struct vm_area_struct *vma;
+	unsigned long canonical, user_target, backing, native_flags, pin_span;
+	int ret;
+
+#ifdef CONFIG_ARM_SVM_TABLE
+	if (arm_svm_futex_active(mm))
+		return arm_svm_futex_resolve_locked(mm, address, size, write, va, pa);
+#endif
+	ret = svm_normalize_source(mm, address, size, &canonical);
+	if (ret)
+		return -EFAULT;
+	if (!svm_user_address(mm, canonical)) {
+		if (canonical != address)
+			return -EFAULT;
+		/* A table's user alias need not be its physical kernel backing. */
+		ret = svm_pagetable_user_reverse_lookup(pt, canonical, size, &canonical);
+		if (ret) {
+			if (ret != -ENOENT)
+				return -EFAULT;
+			ret = svm_pagetable_reverse_lookup(pt, address, size, &canonical);
+			if (ret)
+				return -EFAULT;
+		}
+		if (svm_pagetable_user_lookup(pt, canonical, &user_target) ||
+		    svm_pagetable_lookup(pt, canonical, &backing))
+			return -EFAULT;
+		if (address != user_target || user_target == backing) {
+			vma = vma_lookup(mm, canonical);
+			native_flags = svm_pagetable_bootstrap_flags(pt);
+			pin_span = svm_pins_user_span(svm_pagetable_pins(pt), address);
+			if (!vma || (!(vma->vm_flags & native_flags) && pin_span < size))
+				return -EFAULT;
+		}
+	}
+	/* Key identity is stable across COW; calculating it never breaks COW. */
+	ret = svm_resolve_source_span(mm, address, size, write ? VM_WRITE : VM_READ,
+				      false, va, pa);
+	if (ret || *va != canonical)
+		return -EFAULT;
+	return IS_ALIGNED(*va, size) && IS_ALIGNED(*pa, size) ? 0 : -EINVAL;
+}
+
+int futex_svm_resolve_key(struct mm_struct *mm, unsigned long address,
+			  unsigned int size, bool write,
+			  unsigned long *va, unsigned long *pa,
+			  bool *shared_mapping)
+{
+	unsigned long canonical, physical;
+	struct vm_area_struct *vma;
+	int ret;
+
+	if (!futex_svm_mm(mm))
+		return -EFAULT;
+	if ((size != sizeof(u32) && size != 2 * sizeof(u32)) ||
+	    !IS_ALIGNED(address, size))
+		return -EINVAL;
+	mmap_read_lock(mm);
+	down_read(&nommu_region_sem);
+	ret = futex_svm_coordinates(mm, address, size, write, &canonical, &physical);
+	if (!ret) {
+		vma = vma_lookup(mm, canonical);
+		*va = canonical;
+		*pa = physical;
+		*shared_mapping = (vma->vm_flags & VM_SHARED) || svm_share_write(vma);
+	}
+	up_read(&nommu_region_sem);
+	mmap_read_unlock(mm);
+	return ret;
+}
+#endif
+
 /**
  * get_futex_key() - Get parameters which are the keys for a futex
  * @uaddr:	virtual address of the futex
@@ -521,9 +610,11 @@ int get_futex_key(u32 __user *uaddr, unsigned int flags, union futex_key *key,
 	struct address_space *mapping;
 	int node, err, size, ro = 0;
 	bool node_updated = false;
-	bool fshared;
+	bool fshared, svm = futex_svm_mm(mm), shared_mapping = false;
+	unsigned long canonical = 0, physical = 0;
 
-	fshared = flags & FLAGS_SHARED;
+	/* Preserve native NOMMU's physical key even for internal shared wake calls. */
+	fshared = (flags & FLAGS_SHARED) && (IS_ENABLED(CONFIG_MMU) || svm);
 	size = futex_size(flags);
 	if (flags & FLAGS_NUMA)
 		size *= 2;
@@ -541,6 +632,14 @@ int get_futex_key(u32 __user *uaddr, unsigned int flags, union futex_key *key,
 
 	if (unlikely(should_fail_futex(fshared)))
 		return -EFAULT;
+
+	if (svm) {
+		err = futex_svm_resolve_key(mm, (unsigned long)uaddr, size, rw == FUTEX_WRITE,
+					    &canonical, &physical, &shared_mapping);
+		if (err)
+			return err;
+		address = canonical & PAGE_MASK;
+	}
 
 	node = FUTEX_NO_NODE;
 
@@ -573,6 +672,28 @@ int get_futex_key(u32 __user *uaddr, unsigned int flags, union futex_key *key,
 
 	key->both.node = node;
 
+	if (svm) {
+		union futex_key resolved = FUTEX_KEY_INIT;
+
+		resolved.both.node = node;
+		resolved.both.offset = canonical % PAGE_SIZE;
+		resolved.private.address = address;
+		if (!fshared) {
+			resolved.private.mm = mm;
+		} else if (!shared_mapping) {
+			/* A shared request on private backing retains mm identity. */
+			resolved.private.mm_seq = get_object_id(&mm->futex.unique_id);
+			resolved.both.offset |= FUT_OFF_MMSHARED;
+		} else {
+			/* Sequence zero is reserved for NOMMU shared physical identity. */
+			resolved.private.mm_seq = 0;
+			resolved.private.address = physical & PAGE_MASK;
+			resolved.both.offset = (physical % PAGE_SIZE) | FUT_OFF_MMSHARED;
+		}
+		*key = resolved;
+		return 0;
+	}
+
 	/*
 	 * PROCESS_PRIVATE futexes are fast.
 	 * As the mm cannot disappear under us and the 'key' only needs
@@ -582,10 +703,8 @@ int get_futex_key(u32 __user *uaddr, unsigned int flags, union futex_key *key,
 	 */
 	if (!fshared) {
 		/*
-		 * On no-MMU, shared futexes are treated as private, therefore
-		 * we must not include the current process in the key. Since
-		 * there is only one address space, the address is a unique key
-		 * on its own.
+		 * Native NOMMU has one physical address space, so its address
+		 * alone is the key. SVM's per-mm canonical keys were handled above.
 		 */
 		if (IS_ENABLED(CONFIG_MMU))
 			key->private.mm = mm;
@@ -735,6 +854,36 @@ out:
 	return err;
 }
 
+#ifdef CONFIG_SVM_USER_MAPPINGS
+/* Called after bucket locks are dropped; backing preparation may sleep. */
+static int futex_svm_prepare_write(struct mm_struct *mm, unsigned long address)
+{
+	struct vm_area_struct *vma;
+	unsigned long va, pa;
+	int ret;
+
+	mmap_read_lock(mm);
+	down_read(&nommu_region_sem);
+	ret = futex_svm_coordinates(mm, address, sizeof(u32), true, &va, &pa);
+	up_read(&nommu_region_sem);
+	if (ret)
+		goto out;
+	vma = vma_lookup(mm, va);
+	/* No region lock is held across allocation, copy or reclaim. */
+	ret = nommu_svm_prepare_write(vma, false);
+	if (ret)
+		goto out;
+	down_read(&nommu_region_sem);
+	ret = futex_svm_coordinates(mm, address, sizeof(u32), true, &va, &pa);
+	if (!ret && svm_pagetable_cow(mm->svm_pagetable, va))
+		ret = -EFAULT;
+	up_read(&nommu_region_sem);
+out:
+	mmap_read_unlock(mm);
+	return ret;
+}
+#endif
+
 /**
  * fault_in_user_writeable() - Fault in user address and verify RW access
  * @uaddr:	pointer to faulting user space address
@@ -747,11 +896,18 @@ out:
  * disabled section so we can as well avoid the #PF overhead by
  * calling get_user_pages() right away.
  */
+
 int fault_in_user_writeable(u32 __user *uaddr)
 {
 	struct mm_struct *mm = current->mm;
 	int ret;
 
+#ifdef CONFIG_SVM_USER_MAPPINGS
+	if (futex_svm_mm(mm))
+		return futex_svm_prepare_write(mm, (unsigned long)uaddr);
+#endif
+	if (!IS_ENABLED(CONFIG_MMU))
+		return -EFAULT;
 	mmap_read_lock(mm);
 	ret = fixup_user_fault(mm, (unsigned long)uaddr,
 			       FAULT_FLAG_WRITE, NULL);

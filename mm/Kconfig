@@ -2,6 +2,43 @@
 
 menu "Memory Management options"
 
+config SVM
+	bool "Software virtual memory ABI support"
+	depends on !MMU
+	default n
+	help
+	  Track the SVM ABI era declared by NOMMU FDPIC executables and
+	  provide common interfaces for architecture-specific SVM backends.
+	  This does not select a virtual-address implementation by itself.
+	  An architecture backend must be enabled separately.
+
+config SVM_ABI_KUNIT_TEST
+	bool "Test SVM ELF ABI note parsing"
+	depends on SVM && KUNIT
+	default n
+	help
+	  Validate the era 2 and era 3 SVM ELF note formats, including
+	  their TCB and module identifiers. Invalid and truncated notes
+	  must fail before a new executable image is committed.
+	  Enable this with KUnit on a NOMMU SVM build.
+
+config SVM_USER_HELPERS
+	bool
+	depends on SVM
+	help
+	  Selected by architecture backends that implement the SVM prctl
+	  helper operations. Page-table storage alone does not supply the
+	  user helper ABI or architecture-specific root publication.
+
+config SVM_USER_MAPPINGS
+	bool
+	depends on SVM
+	help
+	  Selected by architecture backends that attach an SVM page table
+	  to each mm. Keep user virtual ranges in the common VMA tree and
+	  physical backing in NOMMU regions. Table publication and native
+	  access to backing remain the architecture's responsibility.
+
 #
 # For some reason microblaze and nios2 hard code SWAP=n.  Hopefully we can
 # add proper SWAP support to them, in which case this can be remove.
@@ -1529,6 +1566,41 @@ config ARCH_HAS_PTDUMP
 
 config PTDUMP
 	bool
+
+config SVM_PAGETABLE
+	bool "SVM two-level page table"
+	depends on !MMU && (UML_NOMMU_SAS || ARM_MPU)
+	help
+	  Build the architecture-neutral 512-by-512 software page table used
+	  by SVM. Architecture code supplies readable table-page mappings to
+	  the instrumented task. This option alone does not enable SVM mappings.
+
+config SVM_PAGETABLE_KUNIT_TEST
+	bool "KUnit tests for the SVM page table"
+	depends on KUNIT && SVM_PAGETABLE
+	default KUNIT_ALL_TESTS
+	help
+	  Test the SVM table geometry, mapping and teardown operations.
+
+config SVM_RELOC_KUNIT_TEST
+	bool "KUnit tests for SVM source PA relocation history"
+	depends on KUNIT && SVM_PAGETABLE
+	default KUNIT_ALL_TESTS
+	help
+	  Test inherited source PA bindings, full-span resolution, destination
+	  retirement and moves, persistent reservations and capacity failures.
+	  Check metadata transactions and arithmetic without enabling an ARM
+	  fork runtime or validating architecture-specific pointer repair.
+
+config SVM_ALLOCATOR_KUNIT_TEST
+	bool "KUnit tests for SVM physical source reservations"
+	depends on KUNIT && SVM_PAGETABLE
+	default KUNIT_ALL_TESTS
+	help
+	  Test immutable history ownership, reservation-aware allocation,
+	  bounded quarantine, and complete allocation-span collision checks.
+	  Validate parent snapshots, excluded aliases and retained backing slack
+	  without enabling runnable ARM fork or changing ordinary MMU mappings.
 
 
 source "mm/damon/Kconfig"

@@ -1494,14 +1494,6 @@ int sysctl_legacy_va_layout;
 #endif
 
 static const struct ctl_table mmap_table[] = {
-		{
-				.procname       = "max_map_count",
-				.data           = &sysctl_max_map_count,
-				.maxlen         = sizeof(sysctl_max_map_count),
-				.mode           = 0644,
-				.proc_handler   = proc_dointvec_minmax,
-				.extra1         = SYSCTL_ZERO,
-		},
 #if defined(HAVE_ARCH_PICK_MMAP_LAYOUT) || \
 		defined(CONFIG_ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT)
 		{
@@ -1548,7 +1540,8 @@ void __init mmap_init(void)
 	ret = percpu_counter_init(&vm_committed_as, 0, GFP_KERNEL);
 	VM_BUG_ON(ret);
 #ifdef CONFIG_SYSCTL
-	register_sysctl_init("vm", mmap_table);
+	if (ARRAY_SIZE(mmap_table))
+		register_sysctl_init("vm", mmap_table);
 #endif
 	vma_state_init();
 }

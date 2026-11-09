@@ -36,6 +36,9 @@
 #include <linux/coredump.h>
 #include <linux/dax.h>
 #include <linux/regset.h>
+#ifdef CONFIG_SVM
+#include <linux/svm_abi.h>
+#endif
 
 #include <linux/uaccess.h>
 #include <asm/param.h>
@@ -195,6 +198,9 @@ static int load_elf_fdpic_binary(struct linux_binprm *bprm)
 	char *interpreter_name = NULL;
 	int executable_stack;
 	int retval, i;
+#ifdef CONFIG_SVM
+	struct svm_abi_note_desc exec_svm, interp_svm;
+#endif
 	loff_t pos;
 
 	kdebug("____ LOAD %d ____", current->pid);
@@ -320,6 +326,25 @@ static int load_elf_fdpic_binary(struct linux_binprm *bprm)
 			goto error;
 	}
 
+#ifdef CONFIG_SVM
+	retval = svm_abi_read_file(bprm->file, exec_params.phdrs,
+				   exec_params.hdr.e_phnum, 0, &exec_svm);
+	if (retval)
+		goto error;
+	if (interpreter_name) {
+		retval = svm_abi_read_file(interpreter, interp_params.phdrs,
+					   interp_params.hdr.e_phnum, 1,
+					   &interp_svm);
+		if (retval)
+			goto error;
+		if (exec_svm.abi != interp_svm.abi ||
+		    exec_svm.tcb_size != interp_svm.tcb_size) {
+			retval = -ELIBBAD;
+			goto error;
+		}
+	}
+#endif
+
 	stack_size = exec_params.stack_size;
 	if (exec_params.flags & ELF_FDPIC_FLAG_EXEC_STACK)
 		executable_stack = EXSTACK_ENABLE_X;
@@ -349,6 +374,17 @@ static int load_elf_fdpic_binary(struct linux_binprm *bprm)
 	retval = begin_new_exec(bprm);
 	if (retval)
 		goto error;
+
+#ifdef CONFIG_SVM
+	current->mm->svm_abi_era = exec_svm.abi;
+	current->mm->svm_tcb_size = exec_svm.tcb_size;
+	current->mm->svm_runtime_ready = false;
+	if (exec_svm.abi) {
+		retval = arch_svm_prepare_exec(current->mm);
+		if (retval)
+			goto error;
+	}
+#endif
 
 	/* there's now no turning back... the old userspace image is dead,
 	 * defunct, deceased, etc.

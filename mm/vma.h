@@ -389,6 +389,41 @@ void validate_mm(struct mm_struct *mm);
 __must_check int vma_expand(struct vma_merge_struct *vmg);
 __must_check int vma_shrink(struct vma_iterator *vmi,
 		struct vm_area_struct *vma, unsigned long end);
+int vma_mprotect_adjust_range(struct vm_area_struct *vma, unsigned long *start,
+			      unsigned long *end, bool grow_down, bool grow_up);
+
+/* MMU/NOMMU resources surrounding the shared VMA range transaction. */
+__must_check int __split_vma(struct vma_iterator *vmi, struct vm_area_struct *vma,
+			    unsigned long addr, int new_below);
+void init_vma_munmap(struct vma_munmap_struct *vms, struct vma_iterator *vmi,
+		     struct vm_area_struct *vma, unsigned long start,
+		     unsigned long end, struct list_head *uf, bool unlock);
+int vms_gather_munmap_vmas(struct vma_munmap_struct *vms,
+			  struct ma_state *mas_detach);
+void reattach_vmas(struct ma_state *mas_detach);
+void vms_complete_munmap_vmas(struct vma_munmap_struct *vms,
+			     struct ma_state *mas_detach);
+int vma_split_range(struct vma_iterator *vmi, struct vm_area_struct *vma,
+		    unsigned long addr, bool new_below);
+int vma_split_dup(struct vm_area_struct *vma, struct vm_area_struct *new);
+void vma_split_prepare(struct vma_prepare *vp, struct vm_area_struct *vma,
+		       struct vm_area_struct *new, unsigned long addr,
+		       bool new_below);
+void vma_split_complete(struct vma_prepare *vp, struct vma_iterator *vmi,
+			struct vm_area_struct *vma, struct vm_area_struct *new,
+			bool new_below);
+
+static inline void __vma_set_range(struct vm_area_struct *vma,
+				   unsigned long start, unsigned long end)
+{
+	vma->vm_start = start;
+	vma->vm_end = end;
+}
+
+void vma_shrink_prepare(struct vma_prepare *vp, struct vm_area_struct *vma,
+			unsigned long end);
+void vma_shrink_complete(struct vma_prepare *vp, struct vma_iterator *vmi,
+			 struct mm_struct *mm);
 
 static inline int vma_iter_store_gfp(struct vma_iterator *vmi,
 			struct vm_area_struct *vma, gfp_t gfp)
@@ -829,6 +864,22 @@ int create_init_stack_vma(struct mm_struct *mm, struct vm_area_struct **vmap,
 			  unsigned long *top_mem_p);
 int relocate_vma_down(struct vm_area_struct *vma, unsigned long shift);
 
+#else
+static inline int mmap_prepare_validate(const struct vm_area_desc *orig_desc,
+					const struct vm_area_desc *desc)
+{
+	return 0;
+}
+
+static inline int mmap_hook_validate(unsigned long orig_start,
+				     unsigned long orig_end,
+				     const vma_flags_t *orig_flags,
+				     const struct vm_area_struct *vma)
+{
+	return 0;
+}
+#endif
+
 /*
  * Denies creating a writable executable mapping or gaining executable permissions.
  *
@@ -877,21 +928,6 @@ static inline bool map_deny_write_exec(const vma_flags_t *old,
 
 	return false;
 }
-#else
-static inline int mmap_prepare_validate(const struct vm_area_desc *orig_desc,
-					const struct vm_area_desc *desc)
-{
-	return 0;
-}
-
-static inline int mmap_hook_validate(unsigned long orig_start,
-				     unsigned long orig_end,
-				     const vma_flags_t *orig_flags,
-				     const struct vm_area_struct *vma)
-{
-	return 0;
-}
-#endif
 
 struct vm_area_struct *__install_special_mapping(struct mm_struct *mm,
 		unsigned long addr, unsigned long len,

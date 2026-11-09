@@ -73,6 +73,12 @@ static void vm_area_init_from(const struct vm_area_struct *src,
 #endif
 #ifndef CONFIG_MMU
 	dest->vm_region = src->vm_region;
+#ifdef CONFIG_SVM_USER_MAPPINGS
+	/* A duplicated VMA has no published ownership until its caller commits. */
+	INIT_LIST_HEAD(&dest->svm_cow_link);
+	dest->svm_share_write = src->svm_share_write;
+	dest->svm_relro_sealed = src->svm_relro_sealed;
+#endif
 #endif
 #ifdef CONFIG_NUMA
 	dest->vm_policy = src->vm_policy;

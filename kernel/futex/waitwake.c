@@ -303,11 +303,11 @@ retry_private:
 		if (unlikely(op_ret < 0)) {
 			double_unlock_hb(hb1, hb2);
 
-			if (!IS_ENABLED(CONFIG_MMU) ||
+			if ((!IS_ENABLED(CONFIG_MMU) && !futex_svm_mm(current->mm)) ||
 			    unlikely(op_ret != -EFAULT && op_ret != -EAGAIN)) {
 				/*
-				 * we don't get EFAULT from MMU faults if we don't have
-				 * an MMU, but we might get them from range checking
+				 * Native NOMMU cannot fault in pages. SVM can prepare
+				 * COW backing or wait for locks in the sleeping path.
 				 */
 				ret = op_ret;
 				return ret;

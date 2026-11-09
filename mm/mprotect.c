@@ -915,23 +915,10 @@ static int do_mprotect_pkey(unsigned long start, size_t len,
 	if (!vma)
 		goto out;
 
-	if (unlikely(grows & PROT_GROWSDOWN)) {
-		if (vma->vm_start >= end)
-			goto out;
-		start = vma->vm_start;
-		error = -EINVAL;
-		if (!vma_test(vma, VMA_GROWSDOWN_BIT))
-			goto out;
-	} else {
-		if (vma->vm_start > start)
-			goto out;
-		if (unlikely(grows & PROT_GROWSUP)) {
-			end = vma->vm_end;
-			error = -EINVAL;
-			if (!vma_test_single_mask(vma, VMA_GROWSUP))
-				goto out;
-		}
-	}
+	error = vma_mprotect_adjust_range(vma, &start, &end,
+					  grows & PROT_GROWSDOWN, grows & PROT_GROWSUP);
+	if (error)
+		goto out;
 
 	prev = vma_prev(&vmi);
 	if (start > vma->vm_start)

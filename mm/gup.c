@@ -21,6 +21,8 @@
 #include <linux/folio_batch.h>
 #include <linux/sched/mm.h>
 #include <linux/shmem_fs.h>
+#include <linux/svm_mmap.h>
+#include <linux/svm_share.h>
 
 #include <asm/mmu_context.h>
 #include <asm/tlbflush.h>
@@ -1992,7 +1994,8 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 	bool must_unlock = false;
 	vm_flags_t vm_flags;
 	int ret, err = -EFAULT;
-	long i;
+	unsigned long span;
+	long i = 0;
 
 	if (!nr_pages)
 		return 0;
@@ -2008,6 +2011,17 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 		*locked = 1;
 	}
 
+	if (check_mul_overflow(nr_pages, PAGE_SIZE, &span)) {
+		err = -EOVERFLOW;
+		goto out;
+	}
+	span -= offset_in_page(start);
+	ret = svm_normalize_source(mm, start, span, &start);
+	if (ret) {
+		err = ret;
+		goto out;
+	}
+
 	/* See the MMU variant: support the traditional behavior. */
 	if (pages && !(foll_flags & FOLL_PIN))
 		foll_flags |= FOLL_GET;
@@ -2021,20 +2035,49 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 			(VM_MAYREAD | VM_MAYWRITE) : (VM_READ | VM_WRITE);
 
 	for (i = 0; i < nr_pages; i++) {
+		bool svm;
+
 		vma = find_vma(mm, start);
-		if (!vma)
+		if (!vma || start < vma->vm_start)
 			break;
 
 		/* protect what we can, including chardevs */
 		if ((vma->vm_flags & (VM_IO | VM_PFNMAP)) ||
 		    !(vm_flags & vma->vm_flags))
 			break;
+		svm = svm_mmap_enabled(mm) && svm_user_address(mm, start);
+		if (foll_flags & FOLL_WRITE) {
+			/* Forced writes may break private COW, not shared protections. */
+			if (svm && !(vma->vm_flags & VM_WRITE) &&
+			    ((vma->vm_flags & VM_SHARED) || svm_share_write(vma)))
+				break;
+			ret = nommu_svm_prepare_write(vma, foll_flags & FOLL_NOWAIT);
+			if (ret) {
+				err = ret;
+				break;
+			}
+		}
 
 		if (pages) {
-			pages[i] = virt_to_page((void *)start);
-			if (!pages[i])
+			if (svm) {
+				if (foll_flags & FOLL_NOWAIT) {
+					if (!down_read_trylock(&nommu_region_sem)) {
+						err = -EAGAIN;
+						break;
+					}
+				} else {
+					down_read(&nommu_region_sem);
+				}
+			}
+			pages[i] = virt_to_page((void *)nommu_vma_backing(vma, start));
+			if (!pages[i]) {
+				if (svm)
+					up_read(&nommu_region_sem);
 				break;
+			}
 			ret = try_grab_folio(page_folio(pages[i]), 1, foll_flags);
+			if (svm)
+				up_read(&nommu_region_sem);
 			if (unlikely(ret)) {
 				pages[i] = NULL;
 				err = ret;
@@ -2045,6 +2088,7 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 		start = (start + PAGE_SIZE) & PAGE_MASK;
 	}
 
+out:
 	if (must_unlock && *locked) {
 		mmap_read_unlock(mm);
 		*locked = 0;

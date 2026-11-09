@@ -42,6 +42,7 @@
 #include <linux/binfmts.h>
 #include <linux/mman.h>
 #include <linux/mmu_notifier.h>
+#include <linux/svm_mmap.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
 #include <linux/mm_inline.h>
@@ -116,6 +117,14 @@
 #include <asm/mmu_context.h>
 #include <asm/cacheflush.h>
 #include <asm/tlbflush.h>
+
+#ifndef arch_fork_pre_mm
+static inline int arch_fork_pre_mm(const struct task_struct *parent,
+				   const struct kernel_clone_args *args)
+{
+	return 0;
+}
+#endif
 
 /* For dup_mmap(). */
 #include "../mm/internal.h"
@@ -1521,20 +1530,23 @@ void mm_exit_exec_release(struct task_struct *tsk, struct mm_struct *mm)
  * Allocates a new mm structure and duplicates the provided @oldmm structure
  * content into it.
  *
- * Return: the duplicated mm or NULL on failure.
+ * Return: the duplicated mm or an error pointer on failure.
  */
 static struct mm_struct *dup_mm(struct task_struct *tsk,
 				struct mm_struct *oldmm)
 {
 	struct mm_struct *mm;
-	int err;
+	bool uprobe_locked = false;
+	int err = -ENOMEM;
 
 	mm = allocate_mm();
 	if (!mm)
 		goto fail_nomem;
 
 	uprobe_start_dup_mmap();
+	uprobe_locked = true;
 	if (mmap_write_lock_killable(oldmm)) {
+		err = -EINTR;
 		free_mm(mm);
 		goto fail_uprobe;
 	}
@@ -1550,12 +1562,15 @@ static struct mm_struct *dup_mm(struct task_struct *tsk,
 	if (err)
 		goto free_pt;
 	uprobe_end_dup_mmap();
+	uprobe_locked = false;
 
 	mm->hiwater_rss = get_mm_rss(mm);
 	mm->hiwater_vm = mm->total_vm;
 
-	if (mm->binfmt && !try_module_get(mm->binfmt->module))
+	if (mm->binfmt && !try_module_get(mm->binfmt->module)) {
+		err = -ENOMEM;
 		goto free_pt;
+	}
 
 	return mm;
 
@@ -1564,12 +1579,11 @@ free_pt:
 	mm->binfmt = NULL;
 	mm_init_owner(mm, NULL);
 	mmput(mm);
-	if (!err)
-		return NULL;
 fail_uprobe:
-	uprobe_end_dup_mmap();
+	if (uprobe_locked)
+		uprobe_end_dup_mmap();
 fail_nomem:
-	return NULL;
+	return ERR_PTR(err);
 }
 
 static int copy_mm(u64 clone_flags, struct task_struct *tsk)
@@ -1600,8 +1614,8 @@ static int copy_mm(u64 clone_flags, struct task_struct *tsk)
 		mm = oldmm;
 	} else {
 		mm = dup_mm(tsk, current->mm);
-		if (!mm)
-			return -ENOMEM;
+		if (IS_ERR(mm))
+			return PTR_ERR(mm);
 	}
 
 	tsk->mm = mm;
@@ -2325,6 +2339,10 @@ __latent_entropy struct task_struct *copy_process(
 	retval = copy_signal(clone_flags, p);
 	if (retval)
 		goto bad_fork_cleanup_sighand;
+	/* Arch task-state refusal must precede all child-MM copying/publication. */
+	retval = arch_fork_pre_mm(current, args);
+	if (retval)
+		goto bad_fork_cleanup_signal;
 	retval = copy_mm(clone_flags, p);
 	if (retval)
 		goto bad_fork_cleanup_signal;
@@ -2878,16 +2896,13 @@ pid_t user_mode_thread(int (*fn)(void *), void *arg, unsigned long flags)
 #ifdef __ARCH_WANT_SYS_FORK
 SYSCALL_DEFINE0(fork)
 {
-#ifdef CONFIG_MMU
 	struct kernel_clone_args args = {
 		.exit_signal = SIGCHLD,
 	};
 
+	if (!IS_ENABLED(CONFIG_MMU) && !svm_fork_enabled(current->mm))
+		return -EINVAL;
 	return kernel_clone(&args);
-#else
-	/* can not support in nommu mode */
-	return -EINVAL;
-#endif
 }
 #endif
 

@@ -593,6 +593,12 @@ int kill_cad_pid(int sig, int priv);
 
 static inline int __on_sig_stack(unsigned long sp)
 {
+#ifdef CONFIG_ARM_SVM_TABLE
+	int ret = arm_svm_on_sig_stack(sp);
+
+	if (ret >= 0)
+		return ret;
+#endif
 #ifdef CONFIG_STACK_GROWSUP
 	return sp >= current->sas_ss_sp &&
 		sp - current->sas_ss_sp < current->sas_ss_size;
@@ -639,6 +645,15 @@ static inline void sas_ss_reset(struct task_struct *p)
 
 static inline unsigned long sigsp(unsigned long sp, struct ksignal *ksig)
 {
+#ifdef CONFIG_ARM_SVM_TABLE
+	if (unlikely(ksig->ka.sa.sa_flags & SA_ONSTACK)) {
+		unsigned long top;
+		int ret = arm_svm_sigaltstack_top(sp, &top);
+
+		if (ret != -1)
+			return ret > 0 ? top : ret < 0 ? 0 : sp;
+	}
+#endif
 	if (unlikely((ksig->ka.sa.sa_flags & SA_ONSTACK)) && ! sas_ss_flags(sp))
 #ifdef CONFIG_STACK_GROWSUP
 		return current->sas_ss_sp;
