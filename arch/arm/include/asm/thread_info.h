@@ -40,6 +40,9 @@ struct task_struct;
 DECLARE_PER_CPU(struct task_struct *, __entry_task);
 
 #include <asm/types.h>
+#ifdef CONFIG_ARM_SVM_TABLE
+#include <asm/mpu.h>
+#endif
 #include <asm/traps.h>
 
 struct cpu_context_save {
@@ -70,6 +73,9 @@ struct thread_info {
 	unsigned long		tp_value[2];	/* TLS registers */
 	union fp_state		fpstate __attribute__((aligned(8)));
 	union vfp_state		vfpstate;
+#ifdef CONFIG_ARM_SVM_TABLE
+	struct pmsav8_svm_cache svm_mpu_cache;
+#endif
 #ifdef CONFIG_ARM_THUMBEE
 	unsigned long		thumbee_state;	/* ThumbEE Handler Base register */
 #endif

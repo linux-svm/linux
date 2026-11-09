@@ -129,8 +129,23 @@ static noinstr u64 arch_counter_get_cntvct(void)
  * sched_clock() before DT is probed and the cp15 method is guaranteed
  * to exist on arm64. arm doesn't use this before DT is probed so even
  * if we don't have the cp15 accessors we won't have a problem.
+ *
+ * ARMv7-M/v8-M has no CP15 counter and never probes the CP15 timer, so
+ * nothing may read this there: memory-mapped timers (see
+ * arm_arch_timer_mmio.c) provide their own clocksource and sched_clock.
+ * Key this on CPU_V7M, not on !CPU_CP15: CPU_CP15 only exists on arm, and
+ * arm64 must keep the early cp15 reader described above.
  */
+#ifdef CONFIG_CPU_V7M
+static u64 arch_counter_get_uninitialized(void)
+{
+	BUG();
+	return 0;
+}
+u64 (*arch_timer_read_counter)(void) __ro_after_init = arch_counter_get_uninitialized;
+#else
 u64 (*arch_timer_read_counter)(void) __ro_after_init = arch_counter_get_cntvct;
+#endif
 EXPORT_SYMBOL_GPL(arch_timer_read_counter);
 
 static u64 arch_counter_read(struct clocksource *cs)

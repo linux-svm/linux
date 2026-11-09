@@ -19,6 +19,11 @@
 
 __invalid_entry:
 	v7m_exception_entry
+#ifdef CONFIG_ARM_SVM_TABLE
+	push	{r0, lr}
+	bl	pmsav8_svm_switch_to_kernel
+	pop	{r0, lr}
+#endif
 #ifdef CONFIG_PRINTK
 	adr	r0, strerr
 	mrs	r1, ipsr
@@ -35,6 +40,15 @@ strerr:	.asciz	"\nUnhandled exception: IPSR = %08lx LR = %08lx\n"
 	.align	2
 __irq_entry:
 	v7m_exception_entry
+#ifdef CONFIG_ARM_SVM_TABLE
+	@ The interrupted r4 is already stacked; keep bank state per frame in r4.
+	@ This also covers an IRQ in the final privileged user-bank exit window.
+	ldr	r0, =pmsav8_svm_user_committed
+	ldr	r4, [r0]
+	push	{r0, lr}
+	bl	pmsav8_svm_switch_to_kernel
+	pop	{r0, lr}
+#endif
 
 	@
 	@ Invoke the IRQ handler
@@ -74,6 +88,14 @@ __irq_entry:
 	str	r0, [r1, V7M_SCB_ICSR]	@ raise PendSV
 
 2:
+#ifdef CONFIG_ARM_SVM_TABLE
+	cmp	r4, #0
+	beq	3f
+	push	{r0, lr}
+	bl	pmsav8_svm_switch_to_user
+	pop	{r0, lr}
+3:
+#endif
 	@ registers r0-r3 and r12 are automatically restored on exception
 	@ return. r4-r7 were not clobbered in v7m_exception_entry so for
 	@ correctness they don't need to be restored. So only r8-r11 must be
@@ -86,6 +108,11 @@ ENDPROC(__irq_entry)
 
 __pendsv_entry:
 	v7m_exception_entry
+#ifdef CONFIG_ARM_SVM_TABLE
+	push	{r0, lr}
+	bl	pmsav8_svm_switch_to_kernel
+	pop	{r0, lr}
+#endif
 
 	ldr	r1, =BASEADDR_V7M_SCB
 	mov	r0, #V7M_SCB_ICSR_PENDSVCLR
@@ -96,6 +123,31 @@ __pendsv_entry:
 	mov	why, #0
 	b	ret_to_user_from_irq
 ENDPROC(__pendsv_entry)
+
+#ifdef CONFIG_ARM_SVM_TABLE
+__mpu_fault_entry:
+	@ Do not read a hardware frame after stacking/unstacking failed.
+	ldr	r12, =BASEADDR_V7M_SCB
+	ldr	r12, [r12, #0x28]
+	tst	r12, #0x38
+	bne	1f
+	v7m_exception_entry
+	push	{r0, lr}
+	bl	pmsav8_svm_switch_to_kernel
+	pop	{r0, lr}
+	mov	r0, sp
+	mov	r1, lr
+	bl	pmsav8_svm_fault
+	get_thread_info tsk
+	mov	why, #0
+	b	ret_to_user_from_irq
+1:
+	cpsid	i
+	mov	r0, r12
+	mov	r1, lr
+	bl	pmsav8_svm_bad_frame
+ENDPROC(__mpu_fault_entry)
+#endif
 
 /*
  * Register switch for ARMv7-M processors.
@@ -139,7 +191,11 @@ ENTRY(vector_table)
 	.long	__invalid_entry		@ 1 - Reset
 	.long	__invalid_entry		@ 2 - NMI
 	.long	__invalid_entry		@ 3 - HardFault
+#ifdef CONFIG_ARM_SVM_TABLE
+	.long	__mpu_fault_entry	@ 4 - MemManage
+#else
 	.long	__invalid_entry		@ 4 - MemManage
+#endif
 	.long	__invalid_entry		@ 5 - BusFault
 	.long	__invalid_entry		@ 6 - UsageFault
 	.long	__invalid_entry		@ 7 - Reserved

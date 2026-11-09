@@ -19,6 +19,7 @@
 
 int arch_timer_arch_init(void);
 
+#ifdef CONFIG_CPU_CP15
 /*
  * These register accessors are marked inline so the compiler can
  * nicely work out which register we want, and chuck away the rest of
@@ -141,6 +142,73 @@ static inline bool arch_timer_have_evtstrm_feature(void)
 {
 	return elf_hwcap & HWCAP_EVTSTRM;
 }
-#endif
+
+#else /* !CONFIG_CPU_CP15 — ARMv7-M / ARMv8-M (no coprocessor registers) */
+
+/*
+ * On v7-M, only the memory-mapped timer path is available.
+ * CP15 accessors must never be called; provide stubs that trap at runtime
+ * if reached by mistake. The MEM path in arm_arch_timer.c uses MMIO
+ * for all timer register access and does not call these functions.
+ */
+static __always_inline
+void arch_timer_reg_write_cp15(int access, enum arch_timer_reg reg, u64 val)
+{
+	BUG();
+}
+
+static __always_inline
+u32 arch_timer_reg_read_cp15(int access, enum arch_timer_reg reg)
+{
+	BUG();
+	return 0;
+}
+
+static inline u32 arch_timer_get_cntfrq(void)
+{
+	/* MEM path reads CNTFRQ from MMIO; CP15 path not available */
+	return 0;
+}
+
+static inline u64 __arch_counter_get_cntpct(void)
+{
+	BUG();
+	return 0;
+}
+
+static inline u64 __arch_counter_get_cntpct_stable(void)
+{
+	BUG();
+	return 0;
+}
+
+static inline u64 __arch_counter_get_cntvct(void)
+{
+	BUG();
+	return 0;
+}
+
+static inline u64 __arch_counter_get_cntvct_stable(void)
+{
+	BUG();
+	return 0;
+}
+
+static inline u32 arch_timer_get_cntkctl(void)
+{
+	return 0;
+}
+
+static inline void arch_timer_set_cntkctl(u32 cntkctl) { }
+
+static inline void arch_timer_set_evtstrm_feature(void) { }
+
+static inline bool arch_timer_have_evtstrm_feature(void)
+{
+	return false;
+}
+
+#endif /* CONFIG_CPU_CP15 */
+#endif /* CONFIG_ARM_ARCH_TIMER */
 
 #endif

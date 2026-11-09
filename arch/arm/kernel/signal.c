@@ -19,6 +19,7 @@
 #include <asm/unistd.h>
 #include <asm/vfp.h>
 #include <asm/syscalls.h>
+#include <asm/svm_sigframe.h>
 
 #include "signal.h"
 
@@ -187,6 +188,9 @@ static int restore_sigframe(struct pt_regs *regs, struct sigframe __user *sf)
 asmlinkage int sys_sigreturn(struct pt_regs *regs)
 {
 	struct sigframe __user *frame;
+	unsigned long frame_source = regs->ARM_sp;
+	unsigned long user_frame;
+	struct pt_regs restored = *regs;
 
 	/* Always make any pending restarted system calls return -EINTR */
 	current->restart_block.fn = do_no_restart_syscall;
@@ -199,17 +203,26 @@ asmlinkage int sys_sigreturn(struct pt_regs *regs)
 	if (regs->ARM_sp & 7)
 		goto badframe;
 
-	frame = (struct sigframe __user *)regs->ARM_sp;
-
-	if (!access_ok(frame, sizeof (*frame)))
+	if (arm_svm_sigframe_got_mode(current) &&
+	    regs->ARM_r9 != current_thread_info()->tp_value[0])
+		goto badframe;
+	if (arm_svm_sigframe_check_return(current, frame_source,
+					  ARM_SVM_SIGFRAME_LEGACY, &user_frame))
+		goto badframe;
+	frame = (struct sigframe __user *)user_frame;
+	if (!access_ok(frame, sizeof(*frame)))
+		goto badframe;
+	if (restore_sigframe(&restored, frame))
 		goto badframe;
 
-	if (restore_sigframe(regs, frame))
+	if (arm_svm_sigframe_complete_return(current, &restored, frame_source,
+					     ARM_SVM_SIGFRAME_LEGACY))
 		goto badframe;
-
+	*regs = restored;
 	return regs->ARM_r0;
 
 badframe:
+	arm_svm_sigframe_return(current, frame_source, ARM_SVM_SIGFRAME_LEGACY, -EFAULT);
 	force_sig(SIGSEGV);
 	return 0;
 }
@@ -217,6 +230,9 @@ badframe:
 asmlinkage int sys_rt_sigreturn(struct pt_regs *regs)
 {
 	struct rt_sigframe __user *frame;
+	unsigned long frame_source = regs->ARM_sp;
+	unsigned long user_frame;
+	struct pt_regs restored = *regs;
 
 	/* Always make any pending restarted system calls return -EINTR */
 	current->restart_block.fn = do_no_restart_syscall;
@@ -229,20 +245,29 @@ asmlinkage int sys_rt_sigreturn(struct pt_regs *regs)
 	if (regs->ARM_sp & 7)
 		goto badframe;
 
-	frame = (struct rt_sigframe __user *)regs->ARM_sp;
-
-	if (!access_ok(frame, sizeof (*frame)))
+	if (arm_svm_sigframe_got_mode(current) &&
+	    regs->ARM_r9 != current_thread_info()->tp_value[0])
 		goto badframe;
-
-	if (restore_sigframe(regs, &frame->sig))
+	if (arm_svm_sigframe_check_return(current, frame_source,
+					  ARM_SVM_SIGFRAME_RT, &user_frame))
+		goto badframe;
+	frame = (struct rt_sigframe __user *)user_frame;
+	if (!access_ok(frame, sizeof(*frame)))
+		goto badframe;
+	if (restore_sigframe(&restored, &frame->sig))
 		goto badframe;
 
 	if (restore_altstack(&frame->sig.uc.uc_stack))
 		goto badframe;
 
+	if (arm_svm_sigframe_complete_return(current, &restored, frame_source,
+					     ARM_SVM_SIGFRAME_RT))
+		goto badframe;
+	*regs = restored;
 	return regs->ARM_r0;
 
 badframe:
+	arm_svm_sigframe_return(current, frame_source, ARM_SVM_SIGFRAME_RT, -EFAULT);
 	force_sig(SIGSEGV);
 	return 0;
 }
@@ -298,10 +323,15 @@ setup_sigframe(struct sigframe __user *sf, struct pt_regs *regs, sigset_t *set)
 }
 
 static inline void __user *
-get_sigframe(struct ksignal *ksig, struct pt_regs *regs, int framesize)
+get_sigframe(struct ksignal *ksig, struct pt_regs *regs, int framesize,
+	     struct arm_svm_sigframe_pending *pending)
 {
 	unsigned long sp = sigsp(regs->ARM_sp, ksig);
 	void __user *frame;
+
+	/* A handled SVM altstack failure must not select the ordinary stack. */
+	if (!sp)
+		return NULL;
 
 	/*
 	 * ATPCS B01 mandates 8-byte alignment
@@ -314,16 +344,26 @@ get_sigframe(struct ksignal *ksig, struct pt_regs *regs, int framesize)
 	if (!access_ok(frame, framesize))
 		frame = NULL;
 
+	arm_svm_sigframe_set_location(pending, (unsigned long)frame, sp);
+	if (frame && arm_svm_sigframe_prepare(current, regs, pending))
+		return NULL;
+	if (frame && pending->got_mode)
+		return (void __user *)pending->record.frame_va;
 	return frame;
 }
 
 static int
 setup_return(struct pt_regs *regs, struct ksignal *ksig,
-	     unsigned long __user *rc, void __user *frame)
+	     unsigned long __user *rc, void __user *frame,
+	     struct arm_svm_sigframe_pending *pending)
 {
 	unsigned long handler = (unsigned long)ksig->ka.sa.sa_handler;
 	unsigned long handler_fdpic_GOT = 0;
 	unsigned long retcode;
+	unsigned long frame_source = pending->got_mode ?
+		pending->record.frame_source : (unsigned long)frame;
+	unsigned long rc_source = frame_source +
+		((unsigned long)rc - (unsigned long)frame);
 	unsigned int idx, thumb = 0;
 	unsigned long cpsr = regs->ARM_cpsr & ~(PSR_f | PSR_E_BIT);
 	bool fdpic = IS_ENABLED(CONFIG_BINFMT_ELF_FDPIC) &&
@@ -377,6 +417,15 @@ setup_return(struct pt_regs *regs, struct ksignal *ksig,
 	if (ksig->ka.sa.sa_flags & SA_RESTORER) {
 		retcode = (unsigned long)ksig->ka.sa.sa_restorer;
 		if (fdpic) {
+#ifdef CONFIG_ARM_SVM_TABLE
+			if (pending->got_mode) {
+				if (!thumb ||
+				    arm_svm_sigframe_stage_restorer(current, pending, retcode))
+					return -EFAULT;
+				retcode = pending->record.restorer_pc;
+				goto have_retcode;
+			}
+#endif
 			/*
 			 * We need code to load the function descriptor.
 			 * That code follows the standard sigreturn code
@@ -428,18 +477,20 @@ rc_finish:
 			 * Ensure that the instruction cache sees
 			 * the return code written onto the stack.
 			 */
-			flush_icache_range((unsigned long)rc,
-					   (unsigned long)(rc + 3));
+			flush_icache_range(rc_source, rc_source + 3 * sizeof(*rc));
 
-			retcode = ((unsigned long)rc) + thumb;
+			retcode = rc_source + thumb;
 		}
 	}
 
+have_retcode:
+	if (arm_svm_sigframe_stage_got(current, pending, handler_fdpic_GOT))
+		return -EFAULT;
 	regs->ARM_r0 = ksig->sig;
-	regs->ARM_sp = (unsigned long)frame;
+	regs->ARM_sp = frame_source;
 	regs->ARM_lr = retcode;
 	regs->ARM_pc = handler;
-	if (fdpic)
+	if (fdpic && !pending->got_mode)
 		regs->ARM_r9 = handler_fdpic_GOT;
 	regs->ARM_cpsr = cpsr;
 
@@ -450,9 +501,10 @@ efault:
 }
 
 static int
-setup_frame(struct ksignal *ksig, sigset_t *set, struct pt_regs *regs)
+setup_frame(struct ksignal *ksig, sigset_t *set, struct pt_regs *regs,
+	    struct arm_svm_sigframe_pending *pending)
 {
-	struct sigframe __user *frame = get_sigframe(ksig, regs, sizeof(*frame));
+	struct sigframe __user *frame = get_sigframe(ksig, regs, sizeof(*frame), pending);
 	int err = 0;
 
 	if (!frame)
@@ -465,15 +517,16 @@ setup_frame(struct ksignal *ksig, sigset_t *set, struct pt_regs *regs)
 
 	err |= setup_sigframe(frame, regs, set);
 	if (err == 0)
-		err = setup_return(regs, ksig, frame->retcode, frame);
+		err = setup_return(regs, ksig, frame->retcode, frame, pending);
 
 	return err;
 }
 
 static int
-setup_rt_frame(struct ksignal *ksig, sigset_t *set, struct pt_regs *regs)
+setup_rt_frame(struct ksignal *ksig, sigset_t *set, struct pt_regs *regs,
+	       struct arm_svm_sigframe_pending *pending)
 {
-	struct rt_sigframe __user *frame = get_sigframe(ksig, regs, sizeof(*frame));
+	struct rt_sigframe __user *frame = get_sigframe(ksig, regs, sizeof(*frame), pending);
 	int err = 0;
 
 	if (!frame)
@@ -489,7 +542,7 @@ setup_rt_frame(struct ksignal *ksig, sigset_t *set, struct pt_regs *regs)
 	err |= __save_altstack(&frame->sig.uc.uc_stack, regs->ARM_sp);
 	err |= setup_sigframe(&frame->sig, regs, set);
 	if (err == 0)
-		err = setup_return(regs, ksig, frame->sig.retcode, frame);
+		err = setup_return(regs, ksig, frame->sig.retcode, frame, pending);
 
 	if (err == 0) {
 		/*
@@ -497,8 +550,11 @@ setup_rt_frame(struct ksignal *ksig, sigset_t *set, struct pt_regs *regs)
 		 * arguments for the signal handler.
 		 *   -- Peter Maydell <pmaydell@chiark.greenend.org.uk> 2000-12-06
 		 */
-		regs->ARM_r1 = (unsigned long)&frame->info;
-		regs->ARM_r2 = (unsigned long)&frame->sig.uc;
+		regs->ARM_r1 = pending->got_mode ? pending->record.frame_source :
+			(unsigned long)&frame->info;
+		regs->ARM_r2 = pending->got_mode ?
+			pending->record.frame_source + offsetof(struct rt_sigframe, sig.uc) :
+			(unsigned long)&frame->sig.uc;
 	}
 
 	return err;
@@ -513,25 +569,30 @@ efault:
 static void handle_signal(struct ksignal *ksig, struct pt_regs *regs)
 {
 	sigset_t *oldset = sigmask_to_save();
+	struct arm_svm_sigframe_pending pending;
+	enum arm_svm_sigframe_kind kind = ksig->ka.sa.sa_flags & SA_SIGINFO ?
+		ARM_SVM_SIGFRAME_RT : ARM_SVM_SIGFRAME_LEGACY;
 	int ret;
 
 	/*
 	 * Perform fixup for the pre-signal frame.
 	 */
 	rseq_signal_deliver(ksig, regs);
+	arm_svm_sigframe_begin(current, regs->ARM_sp, kind, &pending);
 
 	/*
 	 * Set up the stack frame
 	 */
 	if (ksig->ka.sa.sa_flags & SA_SIGINFO)
-		ret = setup_rt_frame(ksig, oldset, regs);
+		ret = setup_rt_frame(ksig, oldset, regs, &pending);
 	else
-		ret = setup_frame(ksig, oldset, regs);
+		ret = setup_frame(ksig, oldset, regs, &pending);
 
 	/*
 	 * Check that the resulting registers are actually sane.
 	 */
 	ret |= !valid_user_regs(regs);
+	ret = arm_svm_sigframe_complete(current, regs, &pending, ret);
 
 	signal_setup_done(ret, ksig, 0);
 }

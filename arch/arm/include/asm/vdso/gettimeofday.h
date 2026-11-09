@@ -109,14 +109,14 @@ static __always_inline int clock_getres32_fallback(
 
 static inline bool arm_vdso_hres_capable(void)
 {
-	return IS_ENABLED(CONFIG_ARM_ARCH_TIMER);
+	return IS_ENABLED(CONFIG_ARM_ARCH_TIMER) && IS_ENABLED(CONFIG_CPU_CP15);
 }
 #define __arch_vdso_hres_capable arm_vdso_hres_capable
 
 static __always_inline u64 __arch_get_hw_counter(int clock_mode,
 						 const struct vdso_time_data *vd)
 {
-#ifdef CONFIG_ARM_ARCH_TIMER
+#if defined(CONFIG_ARM_ARCH_TIMER) && defined(CONFIG_CPU_CP15)
 	u64 cycle_now;
 
 	/*

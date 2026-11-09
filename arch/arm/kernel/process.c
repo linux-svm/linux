@@ -12,6 +12,10 @@
 #include <linux/sched/task_stack.h>
 #include <linux/kernel.h>
 #include <linux/mm.h>
+#include <linux/mmap_lock.h>
+#include <linux/overflow.h>
+#include <linux/svm_mmap.h>
+#include <linux/svm_pagetable.h>
 #include <linux/stddef.h>
 #include <linux/unistd.h>
 #include <linux/user.h>
@@ -33,6 +37,8 @@
 #include <asm/mach/time.h>
 #include <asm/tls.h>
 #include <asm/vdso.h>
+#include <asm/svm_fork.h>
+#include <asm/svm_sigframe.h>
 
 #include "signal.h"
 
@@ -212,6 +218,7 @@ EXPORT_SYMBOL_GPL(thread_notify_head);
  */
 void exit_thread(struct task_struct *tsk)
 {
+	arm_svm_sigframe_reset_task(tsk);
 	thread_notify(THREAD_NOTIFY_EXIT, task_thread_info(tsk));
 }
 
@@ -220,6 +227,7 @@ void flush_thread(void)
 	struct thread_info *thread = current_thread_info();
 	struct task_struct *tsk = current;
 
+	arm_svm_sigframe_reset_task(tsk);
 	flush_ptrace_hw_breakpoint(tsk);
 
 	memset(&tsk->thread.debug, 0, sizeof(struct debug_info));
@@ -232,6 +240,51 @@ void flush_thread(void)
 
 asmlinkage void ret_from_fork(void) __asm__("ret_from_fork");
 
+#if defined(CONFIG_SVM_USER_MAPPINGS) && !defined(CONFIG_MMU)
+static int arm_svm_clone_stack_pa(struct mm_struct *mm, unsigned long stack,
+				  unsigned long *normalized)
+{
+	unsigned long address, frame, pa, reverse, size;
+	int ret;
+
+	/* The user stack pointer names the top, possibly just past its VMA. */
+	if (!mm || !svm_user_address(mm, stack - 1))
+		return 0;
+	if (!IS_ALIGNED(stack, 4))
+		return -EINVAL;
+	size = 32 + (stack & 4);
+	if (check_sub_overflow(stack, size, &frame))
+		return -EFAULT;
+	mmap_read_lock(mm);
+	down_read(&nommu_region_sem);
+	ret = svm_resolve_canonical_span(mm, frame, size, VM_READ | VM_WRITE,
+					 false, &pa);
+	if (!ret) {
+		ret = svm_pagetable_reverse_lookup(mm->svm_pagetable, pa, size,
+					   &reverse);
+		if (!ret && reverse != frame)
+			ret = -ESTALE;
+	}
+	if (!ret) {
+		for (address = frame; address < stack;
+		     address += min(stack - address,
+				    PAGE_SIZE - offset_in_page(address))) {
+			struct vm_area_struct *vma = vma_lookup(mm, address);
+
+			if (!vma || svm_vma_cow(vma, address)) {
+				ret = vma ? -EOPNOTSUPP : -EFAULT;
+				break;
+			}
+		}
+		if (!ret)
+			*normalized = pa + size;
+	}
+	up_read(&nommu_region_sem);
+	mmap_read_unlock(mm);
+	return ret;
+}
+#endif
+
 int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 {
 	u64 clone_flags = args->flags;
@@ -239,7 +292,11 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	unsigned long tls = args->tls;
 	struct thread_info *thread = task_thread_info(p);
 	struct pt_regs *childregs = task_pt_regs(p);
+	int ret;
 
+	ret = arm_svm_sigframe_init_child(p, current, args);
+	if (ret)
+		return ret;
 	memset(&thread->cpu_context, 0, sizeof(struct cpu_context_save));
 
 #ifdef CONFIG_CPU_USE_DOMAINS
@@ -255,8 +312,17 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	if (likely(!args->fn)) {
 		*childregs = *current_pt_regs();
 		childregs->ARM_r0 = 0;
-		if (stack_start)
+		if (stack_start) {
+#if defined(CONFIG_SVM_USER_MAPPINGS) && !defined(CONFIG_MMU)
+			if (clone_flags & CLONE_VM) {
+				ret = arm_svm_clone_stack_pa(p->mm, stack_start,
+							 &stack_start);
+				if (ret)
+					return ret;
+			}
+#endif
 			childregs->ARM_sp = stack_start;
+		}
 	} else {
 		memset(childregs, 0, sizeof(struct pt_regs));
 		thread->cpu_context.r4 = (unsigned long)args->fn_arg;
@@ -271,6 +337,9 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	if (clone_flags & CLONE_SETTLS)
 		thread->tp_value[0] = tls;
 	thread->tp_value[1] = get_tpuser();
+	ret = arm_svm_fork_prepare_child(p, args);
+	if (ret)
+		return ret;
 
 	thread_notify(THREAD_NOTIFY_COPY, thread);
 

@@ -7,6 +7,7 @@
 #include <linux/futex.h>
 #include <linux/uaccess.h>
 #include <asm/errno.h>
+#include <asm/svm_futex.h>
 
 #define __futex_atomic_ex_table(err_reg)			\
 	"3:\n"							\
@@ -50,6 +51,10 @@ futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr,
 	int ret;
 	u32 val;
 
+#ifdef CONFIG_ARM_SVM_TABLE
+	if (arm_svm_futex_active(current->mm))
+		return arm_svm_futex_cmpxchg(uval, uaddr, oldval, newval);
+#endif
 	if (!access_ok(uaddr, sizeof(u32)))
 		return -EFAULT;
 
@@ -104,6 +109,10 @@ futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr,
 	int ret = 0;
 	u32 val;
 
+#ifdef CONFIG_ARM_SVM_TABLE
+	if (arm_svm_futex_active(current->mm))
+		return arm_svm_futex_cmpxchg(uval, uaddr, oldval, newval);
+#endif
 	if (!access_ok(uaddr, sizeof(u32)))
 		return -EFAULT;
 
@@ -134,6 +143,10 @@ arch_futex_atomic_op_inuser(int op, int oparg, int *oval, u32 __user *uaddr)
 {
 	int oldval = 0, ret, tmp;
 
+#ifdef CONFIG_ARM_SVM_TABLE
+	if (arm_svm_futex_active(current->mm))
+		return arm_svm_futex_atomic_op(op, oparg, oval, uaddr);
+#endif
 	if (!access_ok(uaddr, sizeof(u32)))
 		return -EFAULT;
 

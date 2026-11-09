@@ -12,6 +12,11 @@ KASAN_SANITIZE_mmu.o		:= n
 ifneq ($(CONFIG_MMU),y)
 obj-y				+= nommu.o
 obj-$(CONFIG_ARM_MPU)		+= pmsa-v7.o pmsa-v8.o
+obj-$(CONFIG_ARM_SVM_TABLE)	+= svm_table.o svm_uaccess.o svm_prctl.o svm_emulate.o
+obj-$(CONFIG_ARM_SVM_TABLE) += svm_policy.o svm_futex.o svm_altstack.o
+obj-$(CONFIG_ARM_SVM_TABLE_KUNIT_TEST) += svm_table_test.o
+obj-$(CONFIG_ARM_SVM_TABLE_KUNIT_TEST) += svm_history_test.o svm_fork_frame_test.o svm_futex_test.o
+obj-$(CONFIG_ARM_SVM_TABLE_KUNIT_TEST) += svm_sigframe_test.o svm_signal_got_test.o svm_cow_test.o
 endif
 
 obj-$(CONFIG_ARM_PTDUMP_CORE)	+= dump.o

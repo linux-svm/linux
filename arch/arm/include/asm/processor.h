@@ -12,6 +12,7 @@
 
 #include <asm/hw_breakpoint.h>
 #include <asm/ptrace.h>
+#include <asm/svm_sigframe.h>
 #include <asm/types.h>
 #include <asm/unified.h>
 #include <asm/vdso/processor.h>
@@ -35,6 +36,9 @@ struct thread_struct {
 	unsigned long		error_code;
 							/* debugging	  */
 	struct debug_info	debug;
+#ifdef CONFIG_ARM_SVM_TABLE
+	struct arm_svm_sigframe_ledger svm_sigframes;
+#endif
 };
 
 /*

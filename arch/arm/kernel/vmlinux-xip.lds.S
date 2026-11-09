@@ -99,7 +99,11 @@ SECTIONS
 	}
 
 #ifdef CONFIG_ARM_MPU
+#ifdef CONFIG_ARM_MPU_PMSAV8_ONLY
+	. = ALIGN(PMSAv8_MINALIGN);
+#else
 	. = ALIGN(SZ_128K);
+#endif
 #endif
 	_exiprom = .;			/* End of XIP ROM area */
 
@@ -191,7 +195,14 @@ ASSERT((_end - __bss_start) >= 12288, ".bss too small for CONFIG_XIP_DEFLATED_DA
  * It seem that alignment in 1M should suit most users.
  * _exiprom is aligned as 1/8 of 1M so can be covered by subregion
  * disable
+ * PMSAv8 regions only need PMSAv8_MINALIGN-aligned base and limit,
+ * so a PMSAv8-only kernel uses that alignment instead.
  */
+#ifdef CONFIG_ARM_MPU_PMSAV8_ONLY
+ASSERT(!(_xiprom & (PMSAv8_MINALIGN - 1)), "XIP start address may cause MPU programming issues")
+ASSERT(!(_exiprom & (PMSAv8_MINALIGN - 1)), "XIP end address may cause MPU programming issues")
+#else
 ASSERT(!(_xiprom & (SZ_1M - 1)), "XIP start address may cause MPU programming issues")
 ASSERT(!(_exiprom & (SZ_128K - 1)), "XIP end address may cause MPU programming issues")
+#endif
 #endif

@@ -157,6 +157,12 @@
 
 	@ restore process sp
 	msr	psp, r2
+#ifdef CONFIG_ARM_SVM_TABLE
+	@ Do not expose user-RO table pages until all frame stores are finished.
+	push	{r0, lr}
+	bl	pmsav8_svm_switch_to_user
+	pop	{r0, lr}
+#endif
 
 	@ restore original r4-r11
 	ldmia	sp!, {r0-r11}

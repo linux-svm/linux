@@ -121,6 +121,31 @@ extern void __init pmsav8_adjust_lowmem_bounds(void);
 
 extern void __init pmsav7_setup(void);
 extern void __init pmsav8_setup(void);
+#ifdef CONFIG_ARM_SVM_TABLE
+struct pt_regs;
+struct mm_struct;
+/* Canonical candidates only: no physical permission survives a VMA change. */
+struct pmsav8_svm_cache {
+	unsigned long va[MPU_MAX_REGIONS];
+	unsigned int used;
+};
+
+bool pmsav8_svm_bank_contains(const struct mpu_rgn_info *bank, unsigned long address);
+int pmsav8_svm_build_user(struct mm_struct *mm, const struct pt_regs *regs,
+			  const struct pmsav8_svm_cache *cache, unsigned int limit,
+			  struct mpu_rgn_info *bank);
+int pmsav8_svm_refill_user(struct mm_struct *mm, struct pmsav8_svm_cache *cache,
+			   unsigned long address, bool execute);
+extern unsigned int pmsav8_svm_user_committed;
+int pmsav8_svm_add_user_region(struct mpu_rgn_info *bank, unsigned int limit,
+			       unsigned long start, unsigned long end,
+			       unsigned long vm_flags);
+void pmsav8_svm_prepare_user(void);
+void pmsav8_svm_switch_to_user(void);
+void pmsav8_svm_switch_to_kernel(void);
+void __noreturn pmsav8_svm_bad_frame(u32 status, unsigned long exc_return);
+void pmsav8_svm_fault(struct pt_regs *regs, unsigned long exc_return);
+#endif
 #else
 static inline void pmsav7_adjust_lowmem_bounds(void) {};
 static inline void pmsav8_adjust_lowmem_bounds(void) {};

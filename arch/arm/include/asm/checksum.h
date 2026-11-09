@@ -49,7 +49,13 @@ __wsum csum_and_copy_from_user(const void __user *src, void *dst, int len)
 	if (!access_ok(src, len))
 		return 0;
 
+#ifdef CONFIG_ARM_SVM_TABLE
+	if (copy_from_user(dst, src, len))
+		return 0;
+	return csum_partial(dst, len, 0);
+#else
 	return csum_partial_copy_from_user(src, dst, len);
+#endif
 }
 
 /*

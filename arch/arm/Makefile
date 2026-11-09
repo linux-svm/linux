@@ -22,7 +22,11 @@ GZFLAGS		:=-9
 # Never generate .eh_frame
 KBUILD_CFLAGS	+= $(call cc-option,-fno-dwarf2-cfi-asm)
 
-# Disable FDPIC ABI
+# Disable user-space TLS and SVM frame records before probing -mno-fdpic.
+# A toolchain wrapper may select r9 TLS, which requires FDPIC and would
+# otherwise make the probe fail while leaving FDPIC enabled in the kernel.
+KBUILD_CFLAGS	+= $(call cc-option,-mtp=soft)
+KBUILD_CFLAGS	+= $(call cc-option,-mno-svm-frame-record)
 KBUILD_CFLAGS	+= $(call cc-option,-mno-fdpic)
 
 # This should work on most of the modern platforms

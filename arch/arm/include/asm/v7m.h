@@ -30,6 +30,8 @@
 #define V7M_SCB_CCR_IC				(1 << 17)
 #define V7M_SCB_CCR_BP				(1 << 18)
 
+#define V7M_SCB_SHPR1			0x18
+
 #define V7M_SCB_SHPR2			0x1c
 #define V7M_SCB_SHPR3			0x20
 

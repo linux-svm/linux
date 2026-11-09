@@ -139,6 +139,12 @@ extern int arm_elf_read_implies_exec(int);
 extern void elf_set_personality(const struct elf32_hdr *);
 #define SET_PERSONALITY(ex)	elf_set_personality(&(ex))
 
+#ifdef CONFIG_ARM_SVM_TABLE
+struct mm_struct;
+int arm_svm_prepare_exec(struct mm_struct *mm);
+#define arch_svm_prepare_exec arm_svm_prepare_exec
+#endif
+
 #ifdef CONFIG_MMU
 #ifdef CONFIG_VDSO
 #define ARCH_DLINFO						\
