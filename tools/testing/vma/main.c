@@ -8,6 +8,7 @@
 #include "../../../mm/vma_init.c"
 #include "../../../mm/vma_exec.c"
 #include "../../../mm/vma.c"
+#include "../../../mm/vma_range.c"
 
 /* Tests are included directly so they can test static functions in mm/vma.c. */
 #include "tests/merge.c"

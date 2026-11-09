@@ -241,10 +241,102 @@ static bool test_simple_shrink(void)
 	ASSERT_EQ(vma->vm_end, 0x1000);
 	ASSERT_EQ(vma_start_pgoff(vma), 0);
 	ASSERT_EQ(vma_start_anon_pgoff(vma), 0);
+	ASSERT_EQ(mtree_load(&mm.mm_mt, 0xfff), vma);
+	ASSERT_EQ(mtree_load(&mm.mm_mt, 0x1000), NULL);
+	ASSERT_EQ(mtree_load(&mm.mm_mt, 0x2fff), NULL);
 
 	detach_free_vma(vma);
 	mtree_destroy(&mm.mm_mt);
 
+	return true;
+}
+
+static bool test_shrink_prealloc_fail(void)
+{
+	vma_flags_t vma_flags = mk_vma_flags(VMA_READ_BIT, VMA_WRITE_BIT);
+	struct mm_struct mm = {};
+	struct vm_area_struct *vma = alloc_vma(&mm, 0, 0x3000, 0, vma_flags);
+
+	VMA_ITERATOR(vmi, &mm, 0);
+
+	ASSERT_FALSE(attach_vma(&mm, vma));
+	fail_prealloc = true;
+	ASSERT_EQ(vma_shrink(&vmi, vma, 0x1000), -ENOMEM);
+	fail_prealloc = false;
+
+	ASSERT_EQ(vma->vm_end, 0x3000);
+	ASSERT_EQ(mm.map_count, 1);
+	ASSERT_EQ(mtree_load(&mm.mm_mt, 0x1000), vma);
+	ASSERT_EQ(mtree_load(&mm.mm_mt, 0x2fff), vma);
+
+	detach_free_vma(vma);
+	mtree_destroy(&mm.mm_mt);
+	return true;
+}
+
+static bool __test_split_range(bool new_below)
+{
+	vma_flags_t flags = mk_vma_flags(VMA_READ_BIT, VMA_WRITE_BIT);
+	struct mm_struct mm = {};
+	struct vm_area_struct *vma, *lower, *upper;
+
+	VMA_ITERATOR(vmi, &mm, 0x1000);
+
+	vma = alloc_and_link_vma(&mm, 0x1000, 0x5000, 7, flags);
+	ASSERT_NE(vma, NULL);
+	ASSERT_EQ(__split_vma(&vmi, vma, 0x3000, new_below), 0);
+	lower = mtree_load(&mm.mm_mt, 0x1000);
+	upper = mtree_load(&mm.mm_mt, 0x3000);
+	ASSERT_NE(lower, NULL);
+	ASSERT_NE(upper, NULL);
+	ASSERT_NE(lower, upper);
+	ASSERT_EQ(mm.map_count, 2);
+	ASSERT_EQ(lower->vm_start, 0x1000);
+	ASSERT_EQ(lower->vm_end, 0x3000);
+	ASSERT_EQ(upper->vm_start, 0x3000);
+	ASSERT_EQ(upper->vm_end, 0x5000);
+	ASSERT_EQ(vma_start_pgoff(lower), 7);
+	ASSERT_EQ(vma_start_pgoff(upper), 9);
+	ASSERT_EQ(mtree_load(&mm.mm_mt, 0x2fff), lower);
+	ASSERT_EQ(mtree_load(&mm.mm_mt, 0x4fff), upper);
+	ASSERT_EQ(mtree_load(&mm.mm_mt, 0x5000), NULL);
+	ASSERT_EQ(vma_iter_addr(&vmi), vma->vm_start);
+	ASSERT_EQ(cleanup_mm(&mm, &vmi), 2);
+	return true;
+}
+
+static bool test_split_below(void)
+{
+	return __test_split_range(true);
+}
+
+static bool test_split_above(void)
+{
+	return __test_split_range(false);
+}
+
+static bool test_split_prealloc_fail(void)
+{
+	vma_flags_t flags = mk_vma_flags(VMA_READ_BIT, VMA_WRITE_BIT);
+	struct mm_struct mm = {};
+	struct vm_area_struct *vma;
+	int ret;
+
+	VMA_ITERATOR(vmi, &mm, 0x1000);
+
+	vma = alloc_and_link_vma(&mm, 0x1000, 0x5000, 7, flags);
+	ASSERT_NE(vma, NULL);
+	fail_prealloc = true;
+	ret = __split_vma(&vmi, vma, 0x3000, true);
+	fail_prealloc = false;
+	ASSERT_EQ(ret, -ENOMEM);
+	ASSERT_EQ(mm.map_count, 1);
+	ASSERT_EQ(vma->vm_start, 0x1000);
+	ASSERT_EQ(vma->vm_end, 0x5000);
+	ASSERT_EQ(vma_start_pgoff(vma), 7);
+	ASSERT_EQ(mtree_load(&mm.mm_mt, 0x1000), vma);
+	ASSERT_EQ(mtree_load(&mm.mm_mt, 0x4fff), vma);
+	ASSERT_EQ(cleanup_mm(&mm, &vmi), 1);
 	return true;
 }
 
@@ -1495,6 +1587,10 @@ static void run_merge_tests(int *num_tests, int *num_fail)
 	TEST(simple_modify);
 	TEST(simple_expand);
 	TEST(simple_shrink);
+	TEST(shrink_prealloc_fail);
+	TEST(split_below);
+	TEST(split_above);
+	TEST(split_prealloc_fail);
 
 	TEST(merge_new);
 	TEST(vma_merge_special_flags);
