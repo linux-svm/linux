@@ -1,0 +1,11 @@
+{
+  "source_repository": "https://github.com/HewlettPackard/netperf.git",
+  "source_commit": "afc51ff9764741da4ed6702651fba9d9c23f8557",
+  "source_version": "netperf 2.7.1",
+  "source_license": "MIT (COPYING in pinned source)",
+  "patch": "netperf-cpu-affinity.patch",
+  "patch_sha256": "c83be396df81b7e9f6d7c1dcf980bbe3ab33665d69e796472aaf149232549a4a",
+  "nommu_patch": "netperf-nommu-numeric-address.patch",
+  "nommu_patch_sha256": "729ccb7ced1c48abc908baba5fd1bf7636e87da1634bc5f8da6fec68625303c2",
+  "purpose": "Use public CPU set macros supported by both glibc and musl when building affinity support."
+}

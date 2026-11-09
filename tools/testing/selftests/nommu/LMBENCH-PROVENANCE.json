@@ -1,0 +1,6 @@
+{
+  "source_repository": "https://github.com/thehajime/lmbench-NoMMU.git",
+  "source_commit": "2c954d38449228393ddfef163a2b07505f6f167f",
+  "license": "GPL-2.0 with additional result-publication restriction in source headers",
+  "scope": "Private SVM CI measurements; benchmark source is not modified"
+}

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# Apply after the pinned Alpine SVM runtime patch. The __clone assembly
+# trampoline writes native addresses even when its caller uses an SVM stack.
+--- a/src/process/posix_spawn.c
++++ b/src/process/posix_spawn.c
+@@ -12,0 +13,3 @@
++#ifdef SVM_RUNTIME
++#include "svm_arch.h"
++#endif
+@@ -198 +201,6 @@
+-	pid = __clone(child, stack+sizeof stack,
++	void *clone_stack = stack+sizeof stack;
++#ifdef SVM_RUNTIME
++	/* The assembly trampoline needs a native, writable stack top. */
++	clone_stack = svm_arch_clone_stack(clone_stack);
++#endif
++	pid = __clone(child, clone_stack,

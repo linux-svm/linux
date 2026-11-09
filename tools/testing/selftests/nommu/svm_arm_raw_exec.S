@@ -284,8 +284,15 @@ clone_gate_call:
     cmp r0, #0
     beq clone_gate_child
     bgt clone_gate_reap
-    cmn r0, #22                /* Require -EINVAL, including clone3. */
+    cmn r0, #22                /* inactive runtime: -EINVAL */
+    beq clone_gate_rejected
+    cmn r0, #14                /* incomplete fixed-donor bootstrap: -EFAULT */
+    beq clone_gate_rejected
+    cmn r0, #71                /* raw code has no compiler fork frame: -EPROTO */
+    beq clone_gate_rejected
+    cmn r0, #95                /* raw VMAs lack fork lineage: -EOPNOTSUPP */
     bne clone_gate_failed
+clone_gate_rejected:
     adds r6, r6, #1
     cmp r6, #3
     bne clone_gate_next

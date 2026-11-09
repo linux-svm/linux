@@ -1,0 +1,24 @@
+{
+  "ltp_source_commit": "1bb350a1cd55501173e33f1836a674494f2cb48b",
+  "legacy_ci_commit": "ed1f61b00a706ada1fcf9f9f12c5a886598ebc33",
+  "legacy_patch_directory": ".github/workflows/patches",
+  "new_patch": "sigevent-thread-id.patch",
+  "files_sha256": {
+    "ltp-madvise11-void-ptrs.patch": "9e78bf0ea136914281ba0427fe06796d29a2a88844011aae598c964588d8b0fc",
+    "ltp-nommu-config-results.patch": "683b3823fdba670676ecdd687260fbca4d4c63a2aa9a1f7d38589b651ea4c9dc",
+    "ltp-musl-syscall-errors.patch": "10eebf44c972c3a875596c59681752fadba666034ab5f4ab3d2320544c1527be",
+    "sigevent-thread-id.patch": "3d2c73b83da7c237d3231bf58ea07bbbedc7e007413246af0ecab3b26ad78368",
+    "COPYING": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+    "kernel-7.4-test-compat.patch": "fd06d6e4988f14f459aff200927bb71d2bde18c3d8991dfb0df2fda28a84cc94"
+  },
+  "kernel_compatibility_patch": "kernel-7.4-test-compat.patch",
+  "loop_api_removal_commit": "d4fabede1da0be116fd4cbd34ffd275e394526eb",
+  "compatibility_cases": [
+    "ioctl_loop02",
+    "ioctl_loop03",
+    "mmap04",
+    "mmap15",
+    "munmap04",
+    "fanotify10"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "source_archive": "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz",
+  "source_archive_sha512": "c4c8136fd2c98d13bb85a57bfb0def25c906f47f1fe97675cd114594944eab957b5b81a3e0f48826e1a0f093afff5e83766b539d49768f6db68310fd678d7de6",
+  "source_version": "3.5.9",
+  "checksum_source": "thehajime/aports main/openssl/APKBUILD at 55137332572c8ed0ebde255ecd0eeaafc67c1453",
+  "license": "Apache-2.0",
+  "scope": "Static SVM nginx HTTPS smoke and certificate-verified TAP client"
+}

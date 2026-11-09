@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Local helper only: do not publish the SDK image to a registry.
+ARG SVM_BASE_IMAGE=svm-private-arm-runner:20261029-rootfs
+FROM ${SVM_BASE_IMAGE}
+USER root
+RUN apt-get update -qq && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dejagnu && \
+    rm -rf /var/lib/apt/lists/*
+USER runner

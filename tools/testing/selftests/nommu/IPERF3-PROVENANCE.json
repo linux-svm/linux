@@ -1,0 +1,9 @@
+{
+  "source_url": "https://downloads.es.net/pub/iperf/iperf-3.21.tar.gz",
+  "source_version": "iperf3 3.21",
+  "source_sha256": "656e4405ebd620121de7ceca3eaf43a88f79ea1b857d041a6a0b1314801acdd8",
+  "license_file": "LICENSE in the pinned source archive",
+  "license": "BSD 3-Clause",
+  "compatibility_patch": "iperf3-svm-union-callback.patch",
+  "build_options": ["--disable-shared", "--without-openssl"]
+}

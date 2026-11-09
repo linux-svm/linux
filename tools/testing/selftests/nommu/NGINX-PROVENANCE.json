@@ -1,0 +1,8 @@
+{
+  "source_archive": "https://nginx.org/download/nginx-1.30.4.tar.gz",
+  "source_archive_sha512": "48c21de65fa188137a4088d02c28e2533a7164040bf19281637e025012e6d03afcacb0ee15463a107685a2a221037f24ce15fc89c46b6f7a36b94443d3993bf1",
+  "source_version": "1.30.4",
+  "checksum_source": "thehajime/aports main/nginx/APKBUILD at 55137332572c8ed0ebde255ecd0eeaafc67c1453",
+  "license": "BSD-2-Clause",
+  "scope": "SVM master/worker HTTP and certificate-verified HTTPS over TAP; wrk worker/connection throughput matrix"
+}

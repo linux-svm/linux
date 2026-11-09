@@ -33,6 +33,8 @@ after the tests and enter BusyBox instead of halting, pass
 `--interactive-shell`:
 
 ```sh
+export CCACHE_DIR=/home/tazaki/.ccache/svm/arm-sdk
+export CCACHE_COMPILERCHECK=content
 python3 tools/testing/selftests/nommu/svm_arm_ci.py \
   --source "$src" --sdk "$sdk" --fixtures "$fixtures" \
   --build-dir "$build" --output "$output" \
