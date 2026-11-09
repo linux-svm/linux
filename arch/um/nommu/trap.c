@@ -9,13 +9,19 @@
 #include <as-layout.h>
 #include <kern_util.h>
 #include <os.h>
+#include <nommu-svm.h>
 
 bool sas_user_ip(unsigned long ip)
 {
 	if (ip > uml_reserved && ip < high_physmem)
 		return true;
-#ifdef CONFIG_NOMMU_SWMMU
-	if (um_nommu_swmmu_address(ip) && ip < um_nommu_swmmu_user_end)
+#ifdef CONFIG_UML_SVM_TABLE
+	if (ip >= UM_NOMMU_SVM_ALIAS_BASE &&
+	    ip - UM_NOMMU_SVM_ALIAS_BASE < SVM_PT_SPAN)
+		return true;
+#endif
+#ifdef CONFIG_NOMMU_SVM
+	if (um_nommu_svm_address(ip) && ip < um_nommu_svm_user_end)
 		return true;
 #endif
 	return false;

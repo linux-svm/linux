@@ -37,7 +37,7 @@
 #include <registers.h>
 #include <linux/time-internal.h>
 #include <linux/elfcore.h>
-#include <linux/nommu_swmmu.h>
+#include <linux/nommu_svm.h>
 
 /*
  * This is a per-cpu array.  A processor only modifies its entry and it only
@@ -87,20 +87,11 @@ struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to
 	return current->thread.prev_sched;
 }
 
-void um_schedule_return(void)
-{
-	/*
-	 * Alias activation can sleep on mmap_lock.  Do not activate here: the
-	 * task may have scheduled while it already held that lock.  The final
-	 * userspace-return path activates aliases after releasing syscall locks.
-	 */
-}
-
 void um_syscall_enter(void)
 {
-#if IS_ENABLED(CONFIG_NOMMU_SWMMU)
-	if (nommu_swmmu_activate_mm(current->mm))
-		panic("NOMMU SWMMU: failed to activate syscall aliases\n");
+#if IS_ENABLED(CONFIG_NOMMU_SVM)
+	if (nommu_svm_activate_mm(current->mm))
+		panic("NOMMU SVM: failed to activate syscall aliases\n");
 #endif
 }
 
@@ -149,11 +140,6 @@ void new_thread_handler(void)
 	userspace(&current->thread.regs.regs);
 }
 
-static int uml_nommu_get_user_stack_range(struct mm_struct *mm,
-				   unsigned long sp,
-				   unsigned long *low,
-					unsigned long *high);
-
 /* Called magically, see new_thread_handler above */
 static void fork_handler(void)
 {
@@ -171,7 +157,7 @@ static void fork_handler(void)
 	userspace(&current->thread.regs.regs);
 }
 
-#ifdef CONFIG_NOMMU_SWMMU
+#ifdef CONFIG_NOMMU_SVM
 struct uml_nommu_user_stack {
 	void *base;
 	unsigned long requested_size;
@@ -335,9 +321,9 @@ uml_nommu_relocate_stack_image(void *new_base,
 			*value = new_low + (*value - old_low);
 	}
 }
-#endif /* CONFIG_NOMMU_SWMMU */
+#endif /* CONFIG_NOMMU_SVM */
 
-#if IS_ENABLED(CONFIG_NOMMU_SWMMU_DEBUG)
+#if IS_ENABLED(CONFIG_NOMMU_SVM_DEBUG)
 static void
 log_stack_register(const char *name,
 		   unsigned long value,
@@ -345,7 +331,7 @@ log_stack_register(const char *name,
 		   unsigned long high)
 {
 	if (value >= low && value < high)
-		pr_debug("SWMMU fork: %s=%lx points into parent stack\n",
+		pr_debug("SVM fork: %s=%lx points into parent stack\n",
 			name, value);
 }
 
@@ -381,7 +367,7 @@ static void log_all_register(unsigned long stack_low, unsigned long stack_high)
 }
 #endif
 
-#ifdef CONFIG_NOMMU_SWMMU
+#ifdef CONFIG_NOMMU_SVM
 static int
 uml_nommu_copy_user_stack(struct task_struct *child)
 {
@@ -445,7 +431,7 @@ void release_thread(struct task_struct *dead_task)
 
 	uml_nommu_user_stack_free(stack);
 }
-#endif /* CONFIG_NOMMU_SWMMU */
+#endif /* CONFIG_NOMMU_SVM */
 
 int copy_thread(struct task_struct * p, const struct kernel_clone_args *args)
 {
@@ -468,13 +454,13 @@ int copy_thread(struct task_struct * p, const struct kernel_clone_args *args)
 
 		arch_copy_thread(&current->thread.arch, &p->thread.arch);
 
-#ifdef CONFIG_NOMMU_SWMMU
-		bool swmmu_enabled;
+#ifdef CONFIG_NOMMU_SVM
+		bool svm_enabled;
 
-		swmmu_enabled = current->mm &&
-			READ_ONCE(current->mm->swmmu_mode) == NOMMU_SWMMU_ON;
+		svm_enabled = current->mm &&
+			READ_ONCE(current->mm->svm_mode) == NOMMU_SVM_ON;
 
-		if (!(args->flags & CLONE_VM) && !swmmu_enabled) {
+		if (!(args->flags & CLONE_VM) && !svm_enabled) {
 			ret = uml_nommu_copy_user_stack(p);
 			if (ret)
 				return ret;

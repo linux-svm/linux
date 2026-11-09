@@ -36,6 +36,7 @@ extern void initial_thread_cb(void (*proc)(void *), void *arg);
 
 extern void timer_handler(int sig, struct siginfo *unused_si, struct uml_pt_regs *regs);
 extern void uml_set_user_running(int running);
+void um_syscall_enter(void);
 
 extern void uml_pm_wake(void);
 

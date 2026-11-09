@@ -5,7 +5,7 @@
 
 #include <linux/mm.h>
 #include <linux/mman.h>
-#include <linux/nommu_swmmu.h>
+#include <linux/nommu_svm.h>
 #include <linux/sched/signal.h>
 #include <linux/hardirq.h>
 #include <linux/module.h>
@@ -14,6 +14,7 @@
 #include <asm/current.h>
 #include <asm/ptrace.h>
 #include <asm/sas-trap.h>
+#include <asm/svm_table.h>
 #include <asm/tlbflush.h>
 #include <arch.h>
 #include <as-layout.h>
@@ -85,9 +86,17 @@ void segv_handler(int sig, struct siginfo *unused_si, struct uml_pt_regs *regs,
 		return;
 #endif
 
-	/* SWMMU user instructions may live above the normal NOMMU range. */
+	/* SVM user instructions may live above the normal NOMMU range. */
 	if (sas_user_ip(UPT_IP(regs)))
 		regs->is_user = 1;
+#endif
+
+#ifdef CONFIG_UML_SVM_TABLE
+	/* A repaired COW alias can retry the unchanged host instruction/frame. */
+	if (UPT_IS_USER(regs) && SEGV_IS_FIXABLE(fi) &&
+	    FAULT_WRITE(*fi) && !FAULT_EXEC(*fi) &&
+	    uml_svm_cow_fault(current->mm, FAULT_ADDRESS(*fi)) > 0)
+		return;
 #endif
 
 	if (UPT_IS_USER(regs) && !SEGV_IS_FIXABLE(fi)) {
@@ -114,8 +123,9 @@ void segv_handler(int sig, struct siginfo *unused_si, struct uml_pt_regs *regs,
 	}
 
 #ifdef CONFIG_UML_NOMMU_SAS
-	/* NOMMU must relay the fault through its userspace signal trampoline. */
-	relay_signal(sig, unused_si, regs, mc);
+	/* segv() has already repaired a recovered kernel fault's mcontext. */
+	if (UPT_IS_USER(regs))
+		relay_signal(sig, unused_si, regs, mc);
 #endif
 }
 
@@ -173,13 +183,13 @@ unsigned long segv(struct faultinfo fi, unsigned long ip, int is_user,
 		       address, ip);
 	}
 
-#ifdef CONFIG_NOMMU_SWMMU
+#ifdef CONFIG_NOMMU_SVM
 	/* Retry a user instruction after restoring a displaced host alias. */
 	if (is_user) {
 		unsigned int access = FAULT_EXEC(fi) ? PROT_EXEC :
 			(is_write ? PROT_WRITE : PROT_READ);
 
-		err = nommu_swmmu_recover_alias_fault(current->mm,
+		err = nommu_svm_recover_alias_fault(current->mm,
 						 address, access);
 		if (err > 0) {
 			alias_recovered = true;
@@ -188,7 +198,7 @@ unsigned long segv(struct faultinfo fi, unsigned long ip, int is_user,
 
 		/* Invalid CR2 can result from executing a displaced code alias. */
 		if (ip != address) {
-			err = nommu_swmmu_recover_alias_fault(current->mm, ip,
+			err = nommu_svm_recover_alias_fault(current->mm, ip,
 							     PROT_EXEC);
 			if (err > 0) {
 				alias_recovered = true;
@@ -264,10 +274,10 @@ void relay_signal(int sig, struct siginfo *si, struct uml_pt_regs *regs,
 	single_step = uml_nommu_finish_single_step(sig, si->si_code, regs);
 #endif
 
-#ifdef CONFIG_NOMMU_SWMMU
+#ifdef CONFIG_NOMMU_SVM
 	/* Retry SIGILL if a displaced code alias has just been restored. */
 	if (sig == SIGILL &&
-	    nommu_swmmu_recover_alias_fault(current->mm, UPT_IP(regs),
+	    nommu_svm_recover_alias_fault(current->mm, UPT_IP(regs),
 					    PROT_EXEC) > 0) {
 #ifdef CONFIG_UML_NOMMU_SAS
 		nommu_relay_signal(mc);

@@ -21,10 +21,10 @@ static int __init init_vdso(void)
 {
 	BUG_ON(vdso_end - vdso_start > PAGE_SIZE);
 
-#ifdef CONFIG_NOMMU_SWMMU
+#ifdef CONFIG_NOMMU_SVM
 	/*
 	 * not implemented yet
-	 * The VDSO page is not yet mapped into the SWMMU address space.
+	 * The VDSO page is not yet mapped into the SVM address space.
 	 * Do not publish its native page_address() through AT_SYSINFO_EHDR.
 	 */
 	return 0;

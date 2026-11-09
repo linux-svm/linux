@@ -17,21 +17,21 @@
 
 extern unsigned long task_size;
 
-#if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_NOMMU_SWMMU)
-unsigned long um_nommu_swmmu_user_end;
-unsigned long um_nommu_swmmu_direct_start;
-unsigned long um_nommu_swmmu_direct_end;
-static int swmmu_direct_requested;
+#if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_NOMMU_SVM)
+unsigned long um_nommu_svm_user_end;
+unsigned long um_nommu_svm_direct_start;
+unsigned long um_nommu_svm_direct_end;
+static int svm_direct_requested;
 
-static int __init swmmu_direct_setup(char *line, int *add)
+static int __init svm_direct_setup(char *line, int *add)
 {
 	*add = 0;
-	swmmu_direct_requested = !strcmp(line, "1");
+	svm_direct_requested = !strcmp(line, "1");
 	return 0;
 }
-__uml_setup("swmmu_direct=", swmmu_direct_setup,
-"swmmu_direct=1\n"
-"    Reserve an experimental guest-only SWMMU direct-access alias window.\n\n"
+__uml_setup("svm_direct=", svm_direct_setup,
+"svm_direct=1\n"
+"    Reserve an experimental guest-only SVM direct-access alias window.\n\n"
 );
 
 static int __init find_first_host_mapping(unsigned long *mapping_start)
@@ -50,11 +50,11 @@ static int __init find_first_host_mapping(unsigned long *mapping_start)
 		if (sscanf(line, "%lx-%lx", &start, &end) != 2)
 			continue;
 
-		if (end <= UM_NOMMU_SWMMU_VA_BASE)
+		if (end <= UM_NOMMU_SVM_VA_BASE)
 			continue;
 
-		*mapping_start = start > UM_NOMMU_SWMMU_VA_BASE ?
-			start : UM_NOMMU_SWMMU_VA_BASE;
+		*mapping_start = start > UM_NOMMU_SVM_VA_BASE ?
+			start : UM_NOMMU_SVM_VA_BASE;
 		fclose(maps);
 		return 0;
 	}
@@ -72,7 +72,7 @@ static int __init find_first_host_mapping(unsigned long *mapping_start)
 }
 #endif
 
-static int __init os_install_seccomp_ip_filter(unsigned long userspace_start,
+int __init os_install_seccomp_ip_filter(unsigned long userspace_start,
 					       unsigned long userspace_end)
 {
 	struct sock_filter filter[] = {
@@ -133,9 +133,33 @@ int __init os_setup_seccomp(void)
 #else
 	unsigned long native_start = uml_reserved + 1;
 	unsigned long native_end = high_physmem;
-#ifdef CONFIG_NOMMU_SWMMU
-	unsigned long swmmu_start = UM_NOMMU_SWMMU_VA_BASE;
-	unsigned long swmmu_end = task_size;
+#ifdef CONFIG_UML_SVM_TABLE
+	/*
+	 * All UML tasks share the host VA space. Reserve this metadata range
+	 * before any per-mm root or leaf alias can be published there.
+	 */
+	if (end_vm > UM_NOMMU_SVM_TABLE_START) {
+		os_warn("SVM table window overlaps UML kernel mappings\n");
+		exit(1);
+	}
+	err = os_reserve_memory((void *)UM_NOMMU_SVM_TABLE_START,
+				UM_NOMMU_SVM_TABLE_BYTES, 0);
+	if (err) {
+		os_warn("SVM table window unavailable: %d\n", err);
+		exit(1);
+	}
+	os_info("SVM table window: %llx-%llx\n",
+		(unsigned long long)UM_NOMMU_SVM_TABLE_START,
+		(unsigned long long)UM_NOMMU_SVM_VA_BASE);
+	err = os_reserve_memory((void *)UM_NOMMU_SVM_ALIAS_BASE, SVM_PT_SPAN, 0);
+	if (err) {
+		os_warn("SVM data alias window unavailable: %d\n", err);
+		exit(1);
+	}
+#endif
+#ifdef CONFIG_NOMMU_SVM
+	unsigned long svm_start = UM_NOMMU_SVM_VA_BASE;
+	unsigned long svm_end = task_size;
 	unsigned long first_host_mapping;
 
 	err = find_first_host_mapping(&first_host_mapping);
@@ -143,26 +167,26 @@ int __init os_setup_seccomp(void)
 		os_warn("failed to determine first host mapping (err=%d)\n", err);
 		exit(1);
 	}
-	if (first_host_mapping < swmmu_end)
-		swmmu_end = first_host_mapping;
-	um_nommu_swmmu_user_end = swmmu_end;
-	if (swmmu_direct_requested && !IS_ENABLED(CONFIG_SMP) &&
-	    swmmu_start >= end_vm &&
-	    swmmu_end > swmmu_start) {
-		unsigned long length = swmmu_end - swmmu_start;
+	if (first_host_mapping < svm_end)
+		svm_end = first_host_mapping;
+	um_nommu_svm_user_end = svm_end;
+	if (svm_direct_requested && !IS_ENABLED(CONFIG_SMP) &&
+	    svm_start >= end_vm &&
+	    svm_end > svm_start) {
+		unsigned long length = svm_end - svm_start;
 
 		/* Bound the reservation to 1 TiB; never reserve host-owned space. */
 		if (length > (1UL << 40))
 			length = 1UL << 40;
 		length &= ~4095UL;
-		err = os_reserve_memory((void *)swmmu_start, length, 0);
+		err = os_reserve_memory((void *)svm_start, length, 0);
 		if (!err) {
-			um_nommu_swmmu_direct_start = swmmu_start;
-			um_nommu_swmmu_direct_end = swmmu_start + length;
-			os_info("SWMMU direct window: %lx-%lx\n",
-				swmmu_start, swmmu_start + length);
+			um_nommu_svm_direct_start = svm_start;
+			um_nommu_svm_direct_end = svm_start + length;
+			os_info("SVM direct window: %lx-%lx\n",
+				svm_start, svm_start + length);
 		} else {
-			os_warn("SWMMU direct window unavailable: %d\n", err);
+			os_warn("SVM direct window unavailable: %d\n", err);
 		}
 	}
 #endif
@@ -188,8 +212,17 @@ int __init os_setup_seccomp(void)
 		exit(1);
 	}
 
-#if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_NOMMU_SWMMU)
-	err = os_install_seccomp_ip_filter(swmmu_start, swmmu_end);
+#ifdef CONFIG_UML_SVM_TABLE
+	err = os_install_seccomp_ip_filter(UM_NOMMU_SVM_ALIAS_BASE,
+					   UM_NOMMU_SVM_ALIAS_BASE + SVM_PT_SPAN);
+	if (err) {
+		os_warn("SVM data alias seccomp filter failed: %d\n", err);
+		exit(1);
+	}
+#endif
+
+#if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_NOMMU_SVM)
+	err = os_install_seccomp_ip_filter(svm_start, svm_end);
 	if (err) {
 		os_warn("SECCOMP_SET_MODE_FILTER (err=%d, errno=%d)\n",
 			err, errno);
@@ -205,9 +238,9 @@ int __init os_setup_seccomp(void)
 #else
 	os_info("seccomp: setup native filter in the range: 0x%lx-0x%lx\n",
 		native_start, native_end);
-#ifdef CONFIG_NOMMU_SWMMU
-	os_info("seccomp: setup SWMMU filter in the range: 0x%lx-0x%lx\n",
-		swmmu_start, swmmu_end);
+#ifdef CONFIG_NOMMU_SVM
+	os_info("seccomp: setup SVM filter in the range: 0x%lx-0x%lx\n",
+		svm_start, svm_end);
 	os_info("seccomp: first host mapping starts at: 0x%lx; task_size=0x%lx\n",
 		first_host_mapping, task_size);
 #endif

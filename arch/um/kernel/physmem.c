@@ -8,8 +8,8 @@
 #include <linux/mm.h>
 #include <linux/pfn.h>
 #include <linux/mman.h>
-#ifdef CONFIG_NOMMU_SWMMU
-#include <linux/nommu_swmmu.h>
+#ifdef CONFIG_NOMMU_SVM
+#include <linux/nommu_svm.h>
 #endif
 #include <asm/page.h>
 #include <asm/sections.h>
@@ -139,26 +139,26 @@ __uml_setup("mem=", uml_mem_setup,
 "	Example: mem=64M\n\n"
 );
 
-#ifdef CONFIG_NOMMU_SWMMU
-static bool uml_nommu_swmmu_alias_range_allowed(unsigned long address,
+#ifdef CONFIG_NOMMU_SVM
+static bool uml_nommu_svm_alias_range_allowed(unsigned long address,
 						unsigned long length)
 {
 	if (!length || address > ULONG_MAX - length)
 		return false;
 
 	/*
-	 * SWMMU aliases share the host process address space with UML.  Never
+	 * SVM aliases share the host process address space with UML.  Never
 	 * let a guest mapping replace the host mapping used for UML's kernel
 	 * image and physical memory. This starts at uml_physmem, earlier than
 	 * start_vm (which begins only the kernel's virtual-memory area). The
 	 * seccomp setup records the first host mapping as the upper bound of the
-	 * SWMMU user range; aliases must also stay below that boundary.
+	 * SVM user range; aliases must also stay below that boundary.
 	 */
 	return (address + length <= uml_physmem || address >= end_vm) &&
-		address + length <= um_nommu_swmmu_user_end;
+		address + length <= um_nommu_svm_user_end;
 }
 
-static int uml_nommu_swmmu_host_map_pages(unsigned long address,
+static int uml_nommu_svm_host_map_pages(unsigned long address,
 					  struct page *page, unsigned long nr_pages,
 					  unsigned int prot)
 {
@@ -193,32 +193,32 @@ static int uml_nommu_swmmu_host_map_pages(unsigned long address,
 	return 0;
 }
 
-static int uml_nommu_swmmu_host_map_page(unsigned long address,
+static int uml_nommu_svm_host_map_page(unsigned long address,
 				struct page *page, unsigned int prot)
 {
-	return uml_nommu_swmmu_host_map_pages(address, page, 1, prot);
+	return uml_nommu_svm_host_map_pages(address, page, 1, prot);
 }
 
-static void uml_nommu_swmmu_host_unmap_page(unsigned long address)
+static void uml_nommu_svm_host_unmap_page(unsigned long address)
 {
 	int ret;
 
-	if (address >= um_nommu_swmmu_direct_start &&
-	    address < um_nommu_swmmu_direct_end) {
+	if (address >= um_nommu_svm_direct_start &&
+	    address < um_nommu_svm_direct_end) {
 		/* Keep holes unavailable to both guest accesses and host mmap. */
 		ret = os_reserve_memory((void *)address, PAGE_SIZE, 1);
 		if (ret)
-			panic("SWMMU: cannot restore direct-window guard: %d\n", ret);
+			panic("SVM: cannot restore direct-window guard: %d\n", ret);
 		return;
 	}
 
 	ret = os_unmap_memory((void *)address, PAGE_SIZE);
 	if (ret)
-		pr_warn("SWMMU: failed to unmap host page %lx: %d\n",
+		pr_warn("SVM: failed to unmap host page %lx: %d\n",
 			address, ret);
 }
 
-static void uml_nommu_swmmu_host_unmap_range(unsigned long address,
+static void uml_nommu_svm_host_unmap_range(unsigned long address,
 					    unsigned long length)
 {
 	unsigned long offset;
@@ -226,39 +226,39 @@ static void uml_nommu_swmmu_host_unmap_range(unsigned long address,
 
 	if (!length)
 		return;
-	if (address >= um_nommu_swmmu_direct_start &&
-	    address < um_nommu_swmmu_direct_end &&
-	    length <= um_nommu_swmmu_direct_end - address) {
+	if (address >= um_nommu_svm_direct_start &&
+	    address < um_nommu_svm_direct_end &&
+	    length <= um_nommu_svm_direct_end - address) {
 		ret = os_reserve_memory((void *)address, length, 1);
 		if (ret)
-			panic("SWMMU: cannot restore direct-window guard: %d\n", ret);
+			panic("SVM: cannot restore direct-window guard: %d\n", ret);
 		return;
 	}
-	if (address >= um_nommu_swmmu_direct_end ||
-	    (address < um_nommu_swmmu_direct_start &&
-	     length <= um_nommu_swmmu_direct_start - address)) {
+	if (address >= um_nommu_svm_direct_end ||
+	    (address < um_nommu_svm_direct_start &&
+	     length <= um_nommu_svm_direct_start - address)) {
 		ret = os_unmap_memory((void *)address, length);
 		if (ret)
-			pr_warn("SWMMU: failed to unmap host range %lx+%lx: %d\n",
+			pr_warn("SVM: failed to unmap host range %lx+%lx: %d\n",
 				address, length, ret);
 		return;
 	}
 	/* Preserve page handling for ranges crossing the reservation boundary. */
 	for (offset = 0; offset < length; offset += PAGE_SIZE)
-		uml_nommu_swmmu_host_unmap_page(address + offset);
+		uml_nommu_svm_host_unmap_page(address + offset);
 }
 
-static int uml_nommu_swmmu_direct_window(unsigned long *start,
+static int uml_nommu_svm_direct_window(unsigned long *start,
 					unsigned long *end)
 {
-	if (!um_nommu_swmmu_direct_end)
+	if (!um_nommu_svm_direct_end)
 		return -EOPNOTSUPP;
-	*start = um_nommu_swmmu_direct_start;
-	*end = um_nommu_swmmu_direct_end;
+	*start = um_nommu_svm_direct_start;
+	*end = um_nommu_svm_direct_end;
 	return 0;
 }
 
-static int uml_nommu_swmmu_host_protect_range(unsigned long address,
+static int uml_nommu_svm_host_protect_range(unsigned long address,
 					unsigned long length,
 					unsigned int prot)
 {
@@ -268,18 +268,18 @@ static int uml_nommu_swmmu_host_protect_range(unsigned long address,
 				prot & PROT_EXEC);
 }
 
-static const struct nommu_swmmu_host_ops uml_nommu_swmmu_host_ops = {
-	.direct_window = uml_nommu_swmmu_direct_window,
-	.alias_range_allowed = uml_nommu_swmmu_alias_range_allowed,
-	.map_page = uml_nommu_swmmu_host_map_page,
-	.map_pages = uml_nommu_swmmu_host_map_pages,
-	.unmap_page = uml_nommu_swmmu_host_unmap_page,
-	.unmap_range = uml_nommu_swmmu_host_unmap_range,
-	.protect_range = uml_nommu_swmmu_host_protect_range,
+static const struct nommu_svm_host_ops uml_nommu_svm_host_ops = {
+	.direct_window = uml_nommu_svm_direct_window,
+	.alias_range_allowed = uml_nommu_svm_alias_range_allowed,
+	.map_page = uml_nommu_svm_host_map_page,
+	.map_pages = uml_nommu_svm_host_map_pages,
+	.unmap_page = uml_nommu_svm_host_unmap_page,
+	.unmap_range = uml_nommu_svm_host_unmap_range,
+	.protect_range = uml_nommu_svm_host_protect_range,
 };
 
-const struct nommu_swmmu_host_ops *nommu_swmmu_arch_host_ops(void)
+const struct nommu_svm_host_ops *nommu_svm_arch_host_ops(void)
 {
-	return &uml_nommu_swmmu_host_ops;
+	return &uml_nommu_svm_host_ops;
 }
-#endif /* CONFIG_NOMMU_SWMMU */
+#endif /* CONFIG_NOMMU_SVM */

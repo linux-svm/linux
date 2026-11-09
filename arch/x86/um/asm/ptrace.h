@@ -18,7 +18,7 @@ enum {
 
 #define arch_has_single_step() (IS_ENABLED(CONFIG_MMU) || \
 			       (IS_ENABLED(CONFIG_UML_NOMMU_SAS) && \
-				IS_ENABLED(CONFIG_NOMMU_SWMMU)))
+				IS_ENABLED(CONFIG_NOMMU_SVM)))
 
 #if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_64BIT)
 int uml_nommu_finish_single_step(int sig, int code,

@@ -381,6 +381,8 @@ static inline int os_setup_seccomp(void)
 }
 #else
 extern int os_setup_seccomp(void);
+extern int os_install_seccomp_ip_filter(unsigned long userspace_start,
+				       unsigned long userspace_end);
 
 /* zpoline.c */
 extern int um_zpoline_enabled;

@@ -246,6 +246,7 @@ out_kill:
 		fatal_sigsegv();
 }
 
+#ifndef CONFIG_UML_NOMMU_SAS
 extern unsigned long current_stub_stack(void);
 
 static void get_skas_faultinfo(int pid, struct faultinfo *fi)
@@ -274,6 +275,8 @@ static void handle_trap(struct uml_pt_regs *regs)
 
 	handle_syscall(regs);
 }
+
+#endif /* CONFIG_UML_NOMMU_SAS */
 
 extern char __syscall_stub_start[];
 

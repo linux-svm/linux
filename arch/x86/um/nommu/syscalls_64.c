@@ -10,9 +10,10 @@
 #include <linux/sched/mm.h>
 #include <linux/syscalls.h>
 #include <linux/uaccess.h>
-#include <linux/nommu_swmmu.h>
+#include <linux/nommu_svm.h>
 #include <asm/fsgsbase.h>
 #include <asm/prctl.h> /* XXX This should get the constants from libc */
+#include <asm/svm_table.h>
 #include <registers.h>
 #include <os.h>
 #include "syscalls.h"
@@ -177,9 +178,14 @@ void arch_set_stack_to_current(void)
 
 	os_x86_set_hostfs();
 
-#if IS_ENABLED(CONFIG_NOMMU_SWMMU)
-	if (nommu_swmmu_activate_mm(current->mm))
-		panic("NOMMU SWMMU: failed to activate host aliases\n");
+#if IS_ENABLED(CONFIG_UML_SVM_TABLE)
+	if (uml_svm_table_activate(current->mm))
+		panic("SVM: failed to activate table aliases\n");
+#endif
+
+#if IS_ENABLED(CONFIG_NOMMU_SVM)
+	if (nommu_svm_activate_mm(current->mm))
+		panic("NOMMU SVM: failed to activate host aliases\n");
 #endif
 }
 
@@ -221,7 +227,8 @@ void arch_switch_to(struct task_struct *to)
 	os_x86_set_hostfs();
 }
 
-static int __init um_nommu_setup_hostfs(void)
+/* The runtime host-FS fallback also calls this initializer. */
+static int um_nommu_setup_hostfs(void)
 {
 	/* initialize the host_fs value at boottime */
 	os_x86_arch_prctl(0, ARCH_GET_FS, (void *)&host_fs);

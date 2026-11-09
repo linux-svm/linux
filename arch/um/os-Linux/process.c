@@ -111,9 +111,9 @@ static int __os_map_memory(void *virt, int fd, unsigned long long off,
 int os_map_memory(void *virt, int fd, unsigned long long off, unsigned long len,
 		  int r, int w, int x)
 {
+	/* Physical RAM must match phys_mapping(), including reclaimed brk pages. */
 	return __os_map_memory(virt, fd, off, len, r, w, x,
-			       IS_ENABLED(CONFIG_UML_NOMMU_SAS) &&
-			       (!IS_ENABLED(CONFIG_NOMMU_SWMMU) || fd < 0));
+			       IS_ENABLED(CONFIG_UML_NOMMU_SAS) && fd < 0);
 }
 
 int os_map_memory_file(void *virt, int fd, unsigned long long off,

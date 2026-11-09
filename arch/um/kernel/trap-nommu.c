@@ -11,9 +11,9 @@ int handle_page_fault(unsigned long address, unsigned long ip,
 {
 	/* everything that's valid is already mapped in NOMMU */
 	*code_out = SEGV_MAPERR;
-#if defined(CONFIG_NOMMU_SWMMU) && defined(CONFIG_UML_NOMMU_SAS)
-	if (is_user && address >= um_nommu_swmmu_direct_start &&
-	    address < um_nommu_swmmu_direct_end && current->mm) {
+#if defined(CONFIG_NOMMU_SVM) && defined(CONFIG_UML_NOMMU_SAS)
+	if (is_user && address >= um_nommu_svm_direct_start &&
+	    address < um_nommu_svm_direct_end && current->mm) {
 		struct vm_area_struct *vma;
 
 		mmap_read_lock(current->mm);

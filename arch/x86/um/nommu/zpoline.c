@@ -10,17 +10,19 @@
 #include <linux/sched.h>
 #include <linux/elf-fdpic.h>
 #include <linux/mm.h>
-#include <linux/nommu_swmmu.h>
+#include <linux/nommu_svm.h>
 #include <asm/unistd.h>
 #include <asm/insn.h>
 #include <asm/syscall.h>
 #include <os.h>
+#include <nommu-svm.h>
 #include "syscalls.h"
 
 int um_zpoline_enabled;
 /* start of trampoline code area */
 static char *__zpoline_start;
 
+#ifdef ZPOLINE_TRANSLATE_DISABLED
 static int __zpoline_translate_syscalls(struct elf_fdpic_params *params)
 {
 	int count = 0, loop;
@@ -87,6 +89,8 @@ static int __zpoline_translate_syscalls(struct elf_fdpic_params *params)
 	return count;
 }
 
+#endif /* ZPOLINE_TRANSLATE_DISABLED */
+
 void zpoline_patch_sigsys(struct siginfo *si)
 {
 	/*
@@ -97,13 +101,14 @@ void zpoline_patch_sigsys(struct siginfo *si)
 		   si ? (unsigned long)si->si_call_addr : 0);
 }
 
-#if !IS_ENABLED(CONFIG_NOMMU_SWMMU)
+#if !IS_ENABLED(CONFIG_NOMMU_SVM)
 static int zpoline_patch_native(struct mm_struct *mm, unsigned long address,
 				const void *expected, const void *replacement,
 				size_t size)
 {
 	struct vm_area_struct *vma;
 	struct vm_region *region;
+	unsigned long backing;
 	unsigned long long offset;
 	int fd, ret = -EOPNOTSUPP;
 
@@ -114,19 +119,21 @@ static int zpoline_patch_native(struct mm_struct *mm, unsigned long address,
 
 	mmap_write_lock(mm);
 	down_write(&nommu_region_sem);
+	address = uml_svm_alias_to_va(address);
 	vma = find_vma(mm, address);
 	if (!vma || address < vma->vm_start || size > vma->vm_end - address ||
 	    !(vma->vm_flags & VM_EXEC) || (vma->vm_flags & VM_SHARED) ||
 	    !(vma->vm_flags & VM_MAPPED_COPY))
 		goto out;
 	region = vma->vm_region;
+	backing = nommu_vma_backing(vma, address);
 	/* Exclude direct filesystem/device mappings and copies used by other VMAs. */
 	if (!region || region->vm_usage != 1 ||
 	    !(region->vm_flags & VM_MAPPED_COPY) ||
-	    address < region->vm_start || address >= region->vm_end ||
-	    size > region->vm_end - address || !virt_addr_valid(address))
+	    backing < region->vm_start || backing >= region->vm_end ||
+	    size > region->vm_end - backing || !virt_addr_valid(backing))
 		goto out;
-	fd = phys_mapping(__pa(address), &offset);
+	fd = phys_mapping(__pa(backing), &offset);
 	if (fd < 0)
 		goto out;
 
@@ -159,8 +166,8 @@ void zpoline_finish_sigsys(struct pt_regs *regs)
 	    PT_SYSCALL_NR(regs->regs.gp) < 0 ||
 	    PT_SYSCALL_NR(regs->regs.gp) >= NR_syscalls)
 		return;
-#if IS_ENABLED(CONFIG_NOMMU_SWMMU)
-	if (nommu_swmmu_patch_text(current->mm, ip - sizeof(syscall),
+#if IS_ENABLED(CONFIG_NOMMU_SVM)
+	if (nommu_svm_patch_text(current->mm, ip - sizeof(syscall),
 				   syscall, call_rax, sizeof(syscall)))
 		return;
 #else
@@ -209,8 +216,8 @@ int elf_arch_finalize_exec(struct elf_fdpic_params *exec_params,
 	if (!um_zpoline_enabled)
 		return 0;
 
-#ifdef CONFIG_NOMMU_SWMMU
-	err = nommu_swmmu_activate_mm(current->mm);
+#ifdef CONFIG_NOMMU_SVM
+	err = nommu_svm_activate_mm(current->mm);
 	if (err)
 		return -1;
 #endif

@@ -11,6 +11,8 @@
 #include <linux/spinlock.h>
 #include <mm_id.h>
 
+struct uml_svm_table;
+
 typedef struct mm_context {
 	struct mm_id id;
 	struct mutex turnstile;
@@ -27,6 +29,9 @@ typedef struct mm_context {
 #ifdef CONFIG_BINFMT_ELF_FDPIC
 	unsigned long   exec_fdpic_loadmap;
 	unsigned long   interp_fdpic_loadmap;
+#endif
+#ifdef CONFIG_UML_SVM_TABLE
+	struct uml_svm_table *svm_table;
 #endif
 #endif /* !CONFIG_MMU */
 } mm_context_t;

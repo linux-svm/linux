@@ -66,6 +66,16 @@ void __init arch_mm_preinit(void)
 	brk_end = PAGE_ALIGN((unsigned long) sbrk(0));
 	map_memory(brk_end, __pa(brk_end), uml_reserved - brk_end, 1, 1,
 		   !IS_ENABLED(CONFIG_MMU));
+#ifdef CONFIG_UML_NOMMU_SAS
+	/* The early filter predates the final brk and excludes this prefix. */
+	if (brk_end < uml_reserved) {
+		int err = os_install_seccomp_ip_filter(brk_end + 1,
+						     uml_reserved + 1);
+
+		if (err)
+			panic("Cannot extend SAS syscall filter: %d", err);
+	}
+#endif
 	memblock_free((void *)brk_end, uml_reserved - brk_end);
 	uml_reserved = brk_end;
 	min_low_pfn = PFN_UP(__pa(uml_reserved));

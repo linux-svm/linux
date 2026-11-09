@@ -12,7 +12,7 @@ struct arch_thread {
         unsigned long debugregs[8];
         int debugregs_seq;
         struct faultinfo faultinfo;
-#ifdef CONFIG_NOMMU_SWMMU
+#ifdef CONFIG_NOMMU_SVM
 	struct uml_nommu_user_stack *nommu_user_stack;
 #endif
 };

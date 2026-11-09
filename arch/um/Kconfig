@@ -45,7 +45,7 @@ config UML
 	select HAVE_SYSCALL_TRACEPOINTS
 	select THREAD_INFO_IN_TASK
 	select SPARSE_IRQ
-	select UACCESS_MEMCPY if !MMU
+	select UACCESS_MEMCPY if !MMU && !UML_SVM_TABLE
 	select GENERIC_STRNLEN_USER if !MMU
 	select GENERIC_STRNCPY_FROM_USER if !MMU
 
@@ -292,6 +292,31 @@ config UML_NOMMU_SAS
 	  Run NOMMU userspace in the UML host address space. This mode provides
 	  the host mapping model needed by software virtual memory aliases.
 	  Leave this disabled to use the standard NOMMU userspace runner.
+
+config UML_SVM_TABLE
+	bool "SVM page tables and usercopy for SAS UML"
+	depends on UML_NOMMU_SAS && SVM_PAGETABLE && !SMP && !PREEMPTION
+	select SVM
+	select SVM_USER_HELPERS
+	select SVM_USER_MAPPINGS
+	default n
+	help
+	  Enable the SVM mmap and page-aware usercopy backend. It reserves a
+	  fixed host address range below the SVM virtual address base
+	  for one root and 512 leaf page-table aliases. The reservation refuses
+	  to replace a host mapping already in that range. The per-mm backend
+	  maps root and leaf pages read-only before each return to user mode.
+	  This option applies only to the single-CPU SAS UML profile without
+	  kernel preemption. Voluntary preemption is supported.
+
+config UML_SVM_TABLE_KUNIT_TEST
+	bool "Test per-mm SVM table ownership in UML"
+	depends on UML_SVM_TABLE && KUNIT
+	default n
+	help
+	  Create two mm_structs and verify that their SVM page tables have
+	  separate backing and mappings, although they use the same reserved
+	  user alias slot. The test also switches the host alias between mm's.
 
 endmenu
 
