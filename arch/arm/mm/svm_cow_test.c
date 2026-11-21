@@ -518,6 +518,49 @@ static void arm_svm_cow_policy_test(struct kunit *test)
 	mmap_write_unlock(parent.mm);
 }
 
+static void arm_svm_cow_policy_existing_share_test(struct kunit *test)
+{
+	struct arm_svm_cow_real parent;
+	struct mm_struct *child;
+	struct pt_regs regs = { .ARM_cpsr = USR_MODE | PSR_T_BIT };
+	unsigned long code, stack, old;
+	bool claimed = false;
+	int ret;
+
+	if (current->mm) {
+		kunit_skip(test, "requires a kernel thread without an mm");
+		return;
+	}
+	KUNIT_ASSERT_EQ(test, arm_svm_cow_real_init(test, &parent), 0);
+	code = arm_svm_cow_pa(parent.mm, parent.code);
+	stack = arm_svm_cow_pa(parent.mm, parent.stack);
+	old = arm_svm_cow_pa(parent.mm, parent.data);
+	KUNIT_ASSERT_NE(test, code, 0UL);
+	KUNIT_ASSERT_NE(test, stack, 0UL);
+	KUNIT_ASSERT_NE(test, old, 0UL);
+	*(u16 *)code = __opcode_to_mem_thumb16(0x6008);
+	*(u32 *)old = 0x11223344;
+	child = arm_svm_cow_mm(test, false);
+	KUNIT_ASSERT_NOT_NULL(test, child);
+	KUNIT_ASSERT_EQ(test, arm_svm_cow_real_fork(&parent, child), 0);
+	KUNIT_ASSERT_TRUE(test, svm_pagetable_cow(parent.mm->svm_pagetable,
+						   parent.data));
+	regs.ARM_pc = code;
+	regs.ARM_sp = stack + PAGE_SIZE;
+	regs.ARM_r0 = 0x55667788;
+	regs.ARM_r1 = old;
+	/* The knob controls new shares, not writes to an existing share. */
+	svm_region_cow_set_enabled(false);
+	ret = arm_svm_cow_call(parent.mm, &regs, old, &claimed);
+	svm_region_cow_set_enabled(true);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_TRUE(test, claimed);
+	KUNIT_EXPECT_EQ(test, READ_ONCE(*(u32 *)old), 0x11223344U);
+	KUNIT_EXPECT_EQ(test, READ_ONCE(*(u32 *)arm_svm_cow_pa(parent.mm,
+							 parent.data)), 0x55667788U);
+	KUNIT_EXPECT_EQ(test, arm_svm_cow_pa(child, parent.data), old);
+}
+
 static void arm_svm_cow_history_reject_test(struct kunit *test)
 {
 	struct arm_svm_cow_real parent;
@@ -956,6 +999,7 @@ static void arm_svm_cow_split_owner_test(struct kunit *test)
 
 static struct kunit_case arm_svm_cow_cases[] = {
 	KUNIT_CASE(arm_svm_cow_policy_test),
+	KUNIT_CASE(arm_svm_cow_policy_existing_share_test),
 	KUNIT_CASE(arm_svm_cow_native_store_test),
 	KUNIT_CASE(arm_svm_cow_history_reject_test),
 	KUNIT_CASE(arm_svm_cow_exclusive_test),

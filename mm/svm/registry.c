@@ -28,6 +28,7 @@
 static atomic_long_t svm_got_modules_registered = ATOMIC_LONG_INIT(0);
 static atomic_long_t svm_got_pools_registered = ATOMIC_LONG_INIT(0);
 static atomic_long_t svm_got_register_rejected = ATOMIC_LONG_INIT(0);
+static atomic_long_t svm_typed_slots_s2_masked = ATOMIC_LONG_INIT(0);
 
 static int svm_registry_byte_limit(void)
 {
@@ -520,6 +521,8 @@ void svm_registry_stats_show(struct seq_file *seq)
 		   atomic_long_read(&svm_got_register_rejected));
 	seq_printf(seq, "got_registered_bytes_current: %lu\n", bytes);
 	seq_printf(seq, "got_ranges_current: %u\n", rows);
+	seq_printf(seq, "typed_slots_s2_masked: %ld\n",
+		   atomic_long_read(&svm_typed_slots_s2_masked));
 }
 #endif
 
@@ -1313,7 +1316,8 @@ static int svm_registry_fork_legacy(struct mm_struct *parent, struct mm_struct *
 				    unsigned long va, unsigned long start,
 				    unsigned long length,
 				    struct svm_registry_write *writes,
-				    unsigned int *nr_writes)
+				    unsigned int *nr_writes,
+				    unsigned long *masked)
 {
 	unsigned long user, backing, parent_user, parent_backing, offset, found;
 	int ret;
@@ -1332,8 +1336,10 @@ static int svm_registry_fork_legacy(struct mm_struct *parent, struct mm_struct *
 	for (offset = 0; offset < length; offset += sizeof(u32)) {
 		u32 old, value;
 
-		if (svm_registry_legacy_masked(registry, va + offset))
+		if (svm_registry_legacy_masked(registry, va + offset)) {
+			(*masked)++;
 			continue;
+		}
 		old = READ_ONCE(*(u32 *)(backing + offset));
 		ret = svm_registry_legacy_value(parent, child, old, &value);
 		if (ret)
@@ -1362,6 +1368,7 @@ int svm_registry_clone(struct mm_struct *parent, struct mm_struct *child,
 	struct svm_registry_write *writes = NULL;
 	struct svm_registry *copy;
 	unsigned long user, backing, length;
+	unsigned long masked = 0;
 	unsigned int i, capacity = 0, nr_writes = 0;
 	int ret;
 
@@ -1411,7 +1418,8 @@ int svm_registry_clone(struct mm_struct *parent, struct mm_struct *child,
 		const struct svm_legacy_range *row = &copy->legacy[i];
 
 		ret = svm_registry_fork_legacy(parent, child, copy, row->va, row->start,
-					       row->end - row->start, writes, &nr_writes);
+					       row->end - row->start, writes, &nr_writes,
+					       &masked);
 		if (ret)
 			goto unlock;
 	}
@@ -1423,7 +1431,8 @@ int svm_registry_clone(struct mm_struct *parent, struct mm_struct *child,
 		ret = svm_registry_fork_legacy(parent, child, copy, module->va,
 					       module->identity.phys_start,
 					       module->identity.phys_end -
-					       module->identity.phys_start, writes, &nr_writes);
+					       module->identity.phys_start, writes, &nr_writes,
+					       &masked);
 		if (ret)
 			goto unlock;
 	}
@@ -1491,6 +1500,7 @@ int svm_registry_clone(struct mm_struct *parent, struct mm_struct *child,
 	}
 	for (i = 0; i < nr_writes; i++)
 		WRITE_ONCE(*writes[i].address, writes[i].value);
+	atomic_long_add(masked, &svm_typed_slots_s2_masked);
 	*out = copy;
 	ret = 0;
 unlock:

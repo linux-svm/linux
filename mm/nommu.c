@@ -2893,13 +2893,15 @@ static struct vm_region *svm_copy_group(struct mm_struct *mm,
 
 /* Backends with write-fault recovery may share eligible private backing. */
 static int svm_dup_vma(struct mm_struct *mm, struct vm_area_struct *vma,
-		       struct svm_fork_plan *plan)
+		       struct svm_fork_plan *plan, bool eager_private,
+		       unsigned long active_stack_start)
 {
 	VMA_ITERATOR(vmi, mm, vma->vm_start);
 	struct vm_area_struct *new;
 	struct vm_region *region;
 	unsigned long length = vma->vm_end - vma->vm_start;
 	bool shared = vma->vm_flags & VM_SHARED, cow, reused = false;
+	bool shareable, live_sp_excluded;
 	struct svm_fork_group *group = NULL;
 	unsigned long irqflags;
 	int ret;
@@ -2915,7 +2917,13 @@ static int svm_dup_vma(struct mm_struct *mm, struct vm_area_struct *vma,
 		return -EINTR;
 	/* WIPEONFORK has priority over explicit sharing. */
 	shared |= svm_share_fork(vma) || svm_relro_fork(vma);
-	cow = !shared && svm_vma_cow_shareable(vma);
+	group = svm_fork_find_group(plan, vma);
+	/* PA-relative GOT offsets require each multi-piece lineage to stay contiguous. */
+	/* The child returns through this stack before it can service a fault. */
+	shareable = !shared && !group && svm_vma_cow_shareable(vma);
+	live_sp_excluded = !eager_private && active_stack_start &&
+			   vma->vm_start == active_stack_start && shareable;
+	cow = !eager_private && vma->vm_start != active_stack_start && shareable;
 	new = vm_area_dup(vma);
 	if (!new)
 		return -ENOMEM;
@@ -2926,7 +2934,6 @@ static int svm_dup_vma(struct mm_struct *mm, struct vm_area_struct *vma,
 		goto free_vma;
 	region = vma->vm_region;
 	if (!shared && !cow) {
-		group = svm_fork_find_group(plan, vma);
 		if (group) {
 			reused = group->region;
 			region = reused ? group->region : svm_copy_group(mm, plan, group);
@@ -2988,6 +2995,8 @@ static int svm_dup_vma(struct mm_struct *mm, struct vm_area_struct *vma,
 			group->region = region;
 	}
 	svm_cow_track_vma(new);
+	if (live_sp_excluded)
+		svm_cow_note_live_sp_exclusion();
 	up_write(&nommu_region_sem);
 	if (new->vm_file)
 		get_file(new->vm_file);
@@ -3020,18 +3029,27 @@ int nommu_svm_test_dup_vma(struct mm_struct *child, struct vm_area_struct *paren
 {
 	mmap_assert_write_locked(child);
 	mmap_assert_write_locked(parent->vm_mm);
-	return svm_dup_vma(child, parent, plan);
+	return svm_dup_vma(child, parent, plan, false, 0);
 }
 #endif
 
-int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
+int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm,
+	     unsigned long child_stack)
 {
 	VMA_ITERATOR(vmi, oldmm, 0);
 	struct svm_fork_plan *plan = NULL;
 	struct vm_area_struct *vma;
+	bool eager_private = false;
+	unsigned long active_stack_start = 0;
 	int ret = 0;
 
-	mmap_assert_write_locked(oldmm);
+#ifdef CONFIG_UML_SVM_TABLE_KUNIT_TEST
+	svm_share_test_lock_hook(oldmm, SVM_SHARE_TEST_FORK, false);
+#endif
+	mmap_write_lock(oldmm);
+#ifdef CONFIG_UML_SVM_TABLE_KUNIT_TEST
+	svm_share_test_lock_hook(oldmm, SVM_SHARE_TEST_FORK, true);
+#endif
 	dup_mm_exe_file(mm, oldmm);
 	if (!svm_fork_enabled(oldmm)) {
 		/* Never publish an empty child mm for an active SVM runtime. */
@@ -3041,16 +3059,57 @@ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
 	}
 	mmap_write_lock_nested(mm, SINGLE_DEPTH_NESTING);
 #ifdef CONFIG_ARM_SVM_TABLE
-	/* Validate the active stack before allocating an unpublished child. */
-	{
-		unsigned long stack_start;
+	if (child_stack) {
+		unsigned long va, pa;
 
+		/* The supplied SP is just past its first hardware frame. */
+		if (!IS_ALIGNED(child_stack, sizeof(u32))) {
+			ret = -EINVAL;
+			goto unlock_child;
+		}
 		down_read(&nommu_region_sem);
-		ret = arm_svm_fork_eager_stack_locked(oldmm, task_pt_regs(current),
-						      &stack_start);
+		ret = svm_resolve_source_span(oldmm, child_stack - 1, 1,
+					      VM_READ | VM_WRITE, false, &va, &pa);
+		if (!ret) {
+			vma = vma_lookup(oldmm, va);
+			if (!vma || (vma->vm_flags &
+			    (VM_DONTCOPY | VM_WIPEONFORK | VM_SHARED)) ||
+			    svm_share_fork(vma))
+				ret = -EOPNOTSUPP;
+			else
+				active_stack_start = vma->vm_start;
+		}
 		up_read(&nommu_region_sem);
 		if (ret)
 			goto unlock_child;
+	} else {
+		/* An inherited SP needs its frame records in the child copy. */
+		down_read(&nommu_region_sem);
+		ret = arm_svm_fork_eager_stack_locked(oldmm, task_pt_regs(current),
+						      &active_stack_start);
+		up_read(&nommu_region_sem);
+		if (ret)
+			goto unlock_child;
+	}
+	/* A sibling may return to a stack that is not current's active stack. */
+	/*
+	 * A zero start after a successful inherited-stack preflight means
+	 * that the live split-stack chain crosses VMA boundaries.  Copy all
+	 * private mappings eagerly so no inherited segment can remain COW.
+	 */
+	eager_private = !child_stack && !active_stack_start;
+	eager_private |= atomic_read(&oldmm->mm_users) > 1;
+	if (eager_private) {
+		for_each_vma(vmi, vma) {
+			if (!(vma->vm_flags & VM_WRITE) ||
+			    (vma->vm_flags & VM_SHARED) ||
+			    !svm_user_address(oldmm, vma->vm_start))
+				continue;
+			ret = nommu_svm_prepare_write(vma, false);
+			if (ret)
+				goto unlock_child;
+		}
+		vma_iter_init(&vmi, oldmm, 0);
 	}
 #endif
 	ret = svm_fork_prepare_mm(mm, oldmm, &plan);
@@ -3058,7 +3117,8 @@ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
 		goto unlock_child;
 	mm->total_vm = 0;
 	for_each_vma(vmi, vma) {
-		ret = svm_dup_vma(mm, vma, plan);
+		ret = svm_dup_vma(mm, vma, plan, eager_private,
+				      active_stack_start);
 		if (ret)
 			break;
 	}

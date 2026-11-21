@@ -58,8 +58,8 @@ static int arm_svm_decode_exclusive(struct pt_regs *regs, u16 first, u16 second,
 	unsigned long offset = 0;
 	unsigned int op;
 
-	/* Rewriting SP/LR/PC as an address cannot preserve this return contract. */
-	if (transfer->rn >= 13 || rt == 13 || rt == 15)
+	/* LR is a general base here; SP and PC cannot be repaired safely. */
+	if (transfer->rn == 13 || transfer->rn == 15 || rt == 13 || rt == 15)
 		return -EOPNOTSUPP;
 	transfer->load = first & BIT(4);
 	if ((first & 0xffe0) == 0xe840) {
@@ -703,9 +703,12 @@ static int __arm_svm_emulate_user(struct mm_struct *mm, struct pt_regs *regs,
 		goto out;
 	}
 	address = transfer.start;
-	if (!IS_ALIGNED(address, transfer.size) ||
+	/* M-profile permits unaligned ordinary single-register transfers. */
+	if ((!IS_ALIGNED(address, transfer.size) &&
+	     (transfer.count != 1 || transfer.exclusive || transfer.ordered)) ||
 	    check_add_overflow(address, transfer.count * transfer.size, &end) ||
-	    fault < address || fault >= end || (fault - address) % transfer.size)
+	    fault < address || fault >= end ||
+	    (transfer.count != 1 && (fault - address) % transfer.size))
 		goto out;
 	if (current_cow)
 		ret = arm_svm_cow_access(mm, regs, &transfer, &cow);

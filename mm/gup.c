@@ -1986,6 +1986,41 @@ int __mm_populate(unsigned long start, unsigned long len, int ignore_errors)
 	return ret;	/* 0 or negative error code */
 }
 #else /* CONFIG_MMU */
+static int nommu_svm_grab_native_alias(struct mm_struct *mm, unsigned long addr,
+				       unsigned int flags, struct page **page)
+{
+	struct vm_area_struct *vma;
+	unsigned long va;
+	int ret = -EFAULT;
+
+	if (!svm_mmap_enabled(mm) || svm_user_address(mm, addr) ||
+	    !(flags & FOLL_GET) || (flags & (FOLL_WRITE | FOLL_FORCE)))
+		return -EFAULT;
+
+	if (flags & FOLL_NOWAIT) {
+		if (!down_read_trylock(&nommu_region_sem))
+			return -EAGAIN;
+	} else {
+		down_read(&nommu_region_sem);
+	}
+
+	/* Only current, readable FDPIC aliases are admitted as pages. */
+	if (svm_resolve_current_backing_span(mm, addr, PAGE_SIZE, &va))
+		goto out;
+	vma = vma_lookup(mm, va);
+	if (!vma || !(vma->vm_flags & VM_SVM_NATIVE_ALIAS) ||
+	    !(vma->vm_flags & VM_READ) || !virt_addr_valid((void *)addr))
+		goto out;
+
+	*page = virt_to_page((void *)addr);
+	ret = try_grab_folio(page_folio(*page), 1, flags);
+	if (ret)
+		*page = NULL;
+out:
+	up_read(&nommu_region_sem);
+	return ret;
+}
+
 static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 		unsigned long nr_pages, struct page **pages,
 		int *locked, unsigned int foll_flags)
@@ -2037,9 +2072,18 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 	for (i = 0; i < nr_pages; i++) {
 		bool svm;
 
-		vma = find_vma(mm, start);
-		if (!vma || start < vma->vm_start)
-			break;
+		vma = vma_lookup(mm, start);
+		if (!vma) {
+			if (!pages)
+				break;
+			ret = nommu_svm_grab_native_alias(mm, start, foll_flags, &pages[i]);
+			if (ret) {
+				err = ret;
+				break;
+			}
+			start += PAGE_SIZE;
+			continue;
+		}
 
 		/* protect what we can, including chardevs */
 		if ((vma->vm_flags & (VM_IO | VM_PFNMAP)) ||

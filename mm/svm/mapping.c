@@ -55,8 +55,7 @@ static int svm_fork_plan_create(struct mm_struct *parent, struct svm_fork_plan *
 	mmap_assert_write_locked(parent);
 	lockdep_assert_not_held(&nommu_region_sem);
 	if (!IS_ENABLED(CONFIG_ARM_SVM_TABLE) ||
-	    !svm_pagetable_source_history_enabled(parent->svm_pagetable) ||
-	    svm_region_cow_enabled())
+	    !svm_pagetable_source_history_enabled(parent->svm_pagetable))
 		return 0;
 	for_each_vma(vmi, vma)
 		if (!(vma->vm_flags & VM_DONTCOPY))
@@ -317,7 +316,7 @@ int svm_resolve_current_backing_span(struct mm_struct *mm, unsigned long physica
 	struct svm_pagetable *pt = mm->svm_pagetable;
 	struct vm_area_struct *vma;
 	struct vm_region *region;
-	unsigned long resolved, end, done = 0;
+	unsigned long resolved, span_va, end, done = 0;
 	int ret;
 
 	mmap_assert_locked(mm);
@@ -325,7 +324,8 @@ int svm_resolve_current_backing_span(struct mm_struct *mm, unsigned long physica
 	if (!pt || !va || !size || check_add_overflow(physical, size, &end))
 		return -EINVAL;
 	/* Explicit physical provenance: neither history nor VA/alias guessing. */
-	ret = svm_pagetable_reverse_lookup(pt, physical, size, &resolved);
+	/* Resolve the first byte so the owning VMA bounds win over later aliases. */
+	ret = svm_pagetable_reverse_lookup(pt, physical, 1, &resolved);
 	if (ret)
 		return ret;
 	vma = vma_lookup(mm, resolved);
@@ -333,6 +333,11 @@ int svm_resolve_current_backing_span(struct mm_struct *mm, unsigned long physica
 		return -ENOENT;
 	if (size > vma->vm_end - resolved)
 		return -ERANGE;
+	ret = svm_pagetable_reverse_lookup(pt, physical, size, &span_va);
+	if (ret)
+		return ret;
+	if (span_va != resolved)
+		return -ENOTUNIQ;
 	region = vma->vm_region;
 	if (!region || (vma->vm_flags & (VM_IO | VM_PFNMAP)))
 		return -ENOENT;

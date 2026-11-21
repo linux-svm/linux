@@ -128,13 +128,14 @@
  * PIN_SPAN: arg2 is an SVM VA, arg3 a nonzero byte length, arg4 points to
  * svm_pin_out; arg5 must be zero. Retain writable, contiguous physical pages
  * until UNPIN_SPAN takes the returned nonzero token in arg2 (args3-5 zero).
- * Up to 64 tokens may be live per table. Tokens are never recycled within
- * a table; overflow fails. Exit/exec releases remaining pins.
+ * Up to SVM_PIN_MAX_SPANS tokens may be live per table. Tokens are never
+ * recycled within a table; overflow fails. Exit/exec releases remaining pins.
  * Pinning retains pages, not VMA permissions: unmap/replacement still revoke
  * user access to the old backing. Fork inheritance is not yet supported.
  */
 #define PR_SVM_PIN_SPAN			0x53764d09
 #define PR_SVM_UNPIN_SPAN		0x53764d0a
+#define SVM_PIN_MAX_SPANS		128
 
 /*
  * Read a wrap-extended DWT cycle count into the owned writable u64 at arg2.

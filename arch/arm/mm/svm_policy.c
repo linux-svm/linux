@@ -2,10 +2,14 @@
 /* ARM native exclusive retry and inherited-source actual-use control. */
 #include <linux/atomic.h>
 #include <linux/init.h>
+#include <linux/mm.h>
+#include <linux/mmap_lock.h>
 #include <linux/proc_fs.h>
 #include <linux/ratelimit.h>
 #include <linux/seq_file.h>
 #include <linux/string.h>
+#include <linux/svm_pagetable.h>
+#include <linux/svm_pin.h>
 #include <linux/uaccess.h>
 #include <asm/svm_table.h>
 #include "svm_internal.h"
@@ -16,7 +20,7 @@ enum arm_svm_retry_policy {
 	ARM_SVM_RETRY_DIAG,
 };
 
-static unsigned int arm_svm_retry_policy = ARM_SVM_RETRY_DIAG;
+static unsigned int arm_svm_retry_policy = ARM_SVM_RETRY_ON;
 static atomic_t arm_svm_exclusive_repairs = ATOMIC_INIT(0);
 static atomic_t arm_svm_source_repairs[ARM_SVM_REPAIR_COUNT];
 
@@ -49,6 +53,8 @@ void arm_svm_source_repair_note(enum arm_svm_repair_kind kind,
 	if ((unsigned int)kind >= ARM_SVM_REPAIR_COUNT || source == target)
 		return;
 	atomic_inc(&arm_svm_source_repairs[kind]);
+	if (current->mm)
+		atomic_inc(&current->mm->context.svm_translations_ok);
 	if (READ_ONCE(arm_svm_retry_policy) == ARM_SVM_RETRY_DIAG)
 		pr_warn_ratelimited("ARM SVM source repair kind=%u: %lx -> %lx size=%lu\n",
 				    kind, source, target, size);
@@ -69,6 +75,23 @@ void arm_svm_exclusive_retry_note(unsigned int rn, unsigned long va, unsigned lo
 }
 
 #ifdef CONFIG_PROC_FS
+static int arm_svm_self_stats_show(struct seq_file *seq, void *unused)
+{
+	struct mm_struct *mm = current->mm;
+	unsigned int pins;
+
+	if (!mm)
+		return -ESRCH;
+	mmap_read_lock(mm);
+	pins = svm_pins_live_count(svm_pagetable_pins(mm->svm_pagetable));
+	mmap_read_unlock(mm);
+	seq_printf(seq, "translations_ok: %d\n",
+		   atomic_read(&mm->context.svm_translations_ok));
+	seq_printf(seq, "pin_table_live: %u\n", pins);
+	return 0;
+}
+DEFINE_PROC_SHOW_ATTRIBUTE(arm_svm_self_stats);
+
 static int arm_svm_retry_show(struct seq_file *seq, void *unused)
 {
 	static const char * const names[] = { "off", "on", "diag" };
@@ -132,6 +155,9 @@ static int __init arm_svm_retry_init(void)
 {
 	/* Common SVM stats creates /proc/svm before this late initcall. */
 	if (!proc_create("svm/lazy_pa_translation", 0644, NULL, &arm_svm_retry_ops))
+		return -ENOMEM;
+	if (!proc_create("svm/self_stats", 0444, NULL,
+			 &arm_svm_self_stats_proc_ops))
 		return -ENOMEM;
 	return 0;
 }

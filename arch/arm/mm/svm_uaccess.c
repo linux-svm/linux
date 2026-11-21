@@ -163,6 +163,48 @@ out:
 	return length - done;
 }
 
+static int arm_svm_prepare_user_write(struct mm_struct *mm, unsigned long user,
+				      unsigned long length)
+{
+	struct svm_history *view;
+	unsigned long canonical, done = 0, last;
+	int inherited, ret = 0;
+
+	mmap_assert_locked(mm);
+	if (check_add_overflow(user, length - 1, &last))
+		return -EFAULT;
+	down_read(&nommu_region_sem);
+	inherited = arm_svm_user_source(mm, user, length, &canonical, &view);
+	up_read(&nommu_region_sem);
+	svm_history_put(view);
+	if (inherited < 0)
+		return inherited;
+	while (done < length) {
+		struct vm_area_struct *vma;
+		unsigned long physical, va = 0, chunk;
+		bool cow;
+
+		down_read(&nommu_region_sem);
+		chunk = arm_svm_user_chunk(mm, canonical + done, true,
+					    &physical, &va);
+		if (chunk && inherited && physical != user + done &&
+		    !arm_svm_source_repair_enabled())
+			chunk = 0;
+		cow = chunk && svm_pagetable_cow(mm->svm_pagetable, va);
+		vma = cow ? vma_lookup(mm, va) : NULL;
+		up_read(&nommu_region_sem);
+		if (!chunk)
+			break;
+		if (cow) {
+			ret = nommu_svm_prepare_write(vma, false);
+			if (ret)
+				break;
+		}
+		done += min(chunk, length - done);
+	}
+	return ret;
+}
+
 static unsigned long arm_svm_copy_user_current(void *kernel, unsigned long user,
 					       unsigned long length, bool to_user,
 					       bool clear, bool nofault)
@@ -191,6 +233,10 @@ static unsigned long arm_svm_copy_user_current(void *kernel, unsigned long user,
 		}
 	} else {
 		mmap_read_lock(mm);
+		if (to_user && arm_svm_prepare_user_write(mm, user, length)) {
+			mmap_read_unlock(mm);
+			return length;
+		}
 		down_read(&nommu_region_sem);
 	}
 	residual = arm_svm_copy_user_locked(mm, kernel, user, length, to_user, clear);

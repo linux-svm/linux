@@ -1541,7 +1541,12 @@ int walk_page_range_debug(struct mm_struct *mm, unsigned long start,
 			  pgd_t *pgd, void *private);
 
 void dup_mm_exe_file(struct mm_struct *mm, struct mm_struct *oldmm);
+#ifdef CONFIG_MMU
 int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm);
+#else
+int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm,
+	     unsigned long child_stack);
+#endif
 
 int remap_pfn_range_prepare(struct vm_area_desc *desc);
 int remap_pfn_range_complete(struct vm_area_struct *vma,

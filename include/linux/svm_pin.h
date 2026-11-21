@@ -15,6 +15,7 @@ int svm_pin_span(struct mm_struct *mm, unsigned long va, unsigned long length,
 int svm_unpin_span(struct mm_struct *mm, u32 token);
 void svm_pins_destroy(struct svm_pins *pins);
 void svm_pin_release_mm(struct mm_struct *mm);
+unsigned int svm_pins_live_count(const struct svm_pins *pins);
 bool svm_pins_active(const struct svm_pins *pins);
 /*
  * Both mmap_locks held for write, without nommu_region_sem. The child already
@@ -30,6 +31,11 @@ unsigned long svm_pins_user_span(const struct svm_pins *pins, unsigned long pa);
 #else
 static inline void svm_pins_destroy(struct svm_pins *pins) {}
 static inline void svm_pin_release_mm(struct mm_struct *mm) {}
+static inline unsigned int svm_pins_live_count(const struct svm_pins *pins)
+{
+	return 0;
+}
+
 static inline bool svm_pins_active(const struct svm_pins *pins)
 {
 	return false;

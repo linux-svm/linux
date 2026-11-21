@@ -280,12 +280,24 @@ static void svm_history_exclusive_test(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, memcmp(&before, &regs, sizeof(regs)), 0);
 	KUNIT_EXPECT_EQ(test, arm_svm_source_repair_count(ARM_SVM_REPAIR_EXCLUSIVE_PA),
 			count + 1);
+	/* P-445: a stale PA held in LR must be repaired like another base. */
+	svm_history_opcode(fixture, 0xe85e, 0x1f04); /* ldrex r1,[lr,#16] */
+	regs = (struct pt_regs) {
+		.ARM_pc = fixture->code, .ARM_lr = source, .ARM_r1 = 0x1234,
+		.ARM_cpsr = PSR_Z_BIT | 0x0800,
+	};
+	before = regs;
+	KUNIT_ASSERT_EQ(test, arm_svm_emulate_user(fixture->mm, &regs, source + 16), 0);
+	before.ARM_lr = fixture->data;
+	KUNIT_EXPECT_EQ(test, memcmp(&before, &regs, sizeof(regs)), 0);
+	KUNIT_EXPECT_EQ(test, arm_svm_source_repair_count(ARM_SVM_REPAIR_EXCLUSIVE_PA),
+			count + 2);
 	/* Its next current-PA MPU miss must go to refill, without a no-op repair loop. */
 	KUNIT_EXPECT_EQ(test, arm_svm_emulate_user(fixture->mm, &regs, fixture->data + 16),
 			-EOPNOTSUPP);
 	KUNIT_EXPECT_EQ(test, memcmp(&before, &regs, sizeof(regs)), 0);
 	KUNIT_EXPECT_EQ(test, arm_svm_source_repair_count(ARM_SVM_REPAIR_EXCLUSIVE_PA),
-			count + 1);
+			count + 2);
 	mmap_read_lock(fixture->mm);
 	down_read(&nommu_region_sem);
 	ret = pmsav8_svm_refill_user(fixture->mm, &cache, fixture->data + 16, false);

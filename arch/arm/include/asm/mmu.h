@@ -40,6 +40,8 @@ typedef struct {
 	unsigned long	end_brk;
 #ifdef CONFIG_ARM_SVM_TABLE
 	struct arm_svm_table *svm_table;
+	/* Successful inherited-source repairs belonging to this address space. */
+	atomic_t svm_translations_ok;
 #endif
 #ifdef CONFIG_BINFMT_ELF_FDPIC
 	unsigned long	exec_fdpic_loadmap;

@@ -1533,7 +1533,8 @@ void mm_exit_exec_release(struct task_struct *tsk, struct mm_struct *mm)
  * Return: the duplicated mm or an error pointer on failure.
  */
 static struct mm_struct *dup_mm(struct task_struct *tsk,
-				struct mm_struct *oldmm)
+				struct mm_struct *oldmm,
+				unsigned long child_stack)
 {
 	struct mm_struct *mm;
 	bool uprobe_locked = false;
@@ -1545,20 +1546,28 @@ static struct mm_struct *dup_mm(struct task_struct *tsk,
 
 	uprobe_start_dup_mmap();
 	uprobe_locked = true;
+#ifdef CONFIG_MMU
 	if (mmap_write_lock_killable(oldmm)) {
 		err = -EINTR;
 		free_mm(mm);
 		goto fail_uprobe;
 	}
+#endif
 
 	memcpy(mm, oldmm, sizeof(*mm));
 
 	if (!mm_init(mm, tsk)) {
+#ifdef CONFIG_MMU
 		mmap_write_unlock(oldmm);
+#endif
 		goto fail_uprobe;
 	}
 
+#ifdef CONFIG_MMU
 	err = dup_mmap(mm, oldmm);
+#else
+	err = dup_mmap(mm, oldmm, child_stack);
+#endif
 	if (err)
 		goto free_pt;
 	uprobe_end_dup_mmap();
@@ -1586,7 +1595,8 @@ fail_nomem:
 	return ERR_PTR(err);
 }
 
-static int copy_mm(u64 clone_flags, struct task_struct *tsk)
+static int copy_mm(u64 clone_flags, struct task_struct *tsk,
+		   unsigned long child_stack)
 {
 	struct mm_struct *mm, *oldmm;
 
@@ -1613,7 +1623,7 @@ static int copy_mm(u64 clone_flags, struct task_struct *tsk)
 		mmget(oldmm);
 		mm = oldmm;
 	} else {
-		mm = dup_mm(tsk, current->mm);
+		mm = dup_mm(tsk, current->mm, child_stack);
 		if (IS_ERR(mm))
 			return PTR_ERR(mm);
 	}
@@ -2343,7 +2353,7 @@ __latent_entropy struct task_struct *copy_process(
 	retval = arch_fork_pre_mm(current, args);
 	if (retval)
 		goto bad_fork_cleanup_signal;
-	retval = copy_mm(clone_flags, p);
+	retval = copy_mm(clone_flags, p, args->stack);
 	if (retval)
 		goto bad_fork_cleanup_signal;
 	retval = copy_namespaces(clone_flags, p);

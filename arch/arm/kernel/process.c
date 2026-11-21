@@ -241,6 +241,37 @@ void flush_thread(void)
 asmlinkage void ret_from_fork(void) __asm__("ret_from_fork");
 
 #if defined(CONFIG_SVM_USER_MAPPINGS) && !defined(CONFIG_MMU)
+static int arm_svm_clone_stack_break_cow(struct mm_struct *mm,
+					 unsigned long frame, unsigned long stack)
+{
+	unsigned long address;
+	int ret = 0;
+
+	mmap_read_lock(mm);
+	for (address = frame; address < stack;
+	     address += min(stack - address,
+			    PAGE_SIZE - offset_in_page(address))) {
+		struct vm_area_struct *vma;
+		bool cow;
+
+		down_read(&nommu_region_sem);
+		vma = vma_lookup(mm, address);
+		cow = vma && svm_vma_cow(vma, address);
+		up_read(&nommu_region_sem);
+		if (!vma) {
+			ret = -EFAULT;
+			break;
+		}
+		if (cow) {
+			ret = nommu_svm_prepare_write(vma, false);
+			if (ret)
+				break;
+		}
+	}
+	mmap_read_unlock(mm);
+	return ret;
+}
+
 static int arm_svm_clone_stack_pa(struct mm_struct *mm, unsigned long stack,
 				  unsigned long *normalized)
 {
@@ -255,6 +286,9 @@ static int arm_svm_clone_stack_pa(struct mm_struct *mm, unsigned long stack,
 	size = 32 + (stack & 4);
 	if (check_sub_overflow(stack, size, &frame))
 		return -EFAULT;
+	ret = arm_svm_clone_stack_break_cow(mm, frame, stack);
+	if (ret)
+		return ret;
 	mmap_read_lock(mm);
 	down_read(&nommu_region_sem);
 	ret = svm_resolve_canonical_span(mm, frame, size, VM_READ | VM_WRITE,

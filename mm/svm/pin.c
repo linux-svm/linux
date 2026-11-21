@@ -9,8 +9,6 @@
 #include <linux/svm_pagetable.h>
 #include <linux/svm_pin.h>
 
-#define SVM_PIN_MAX 64
-
 struct svm_pin_entry {
 	struct page **pages;
 	unsigned long nr_pages;
@@ -21,7 +19,7 @@ struct svm_pin_entry {
 };
 
 struct svm_pins {
-	struct svm_pin_entry entries[SVM_PIN_MAX];
+	struct svm_pin_entry entries[SVM_PIN_MAX_SPANS];
 	u32 next_token;
 	unsigned int live;
 };
@@ -34,22 +32,30 @@ static void svm_pin_release(struct svm_pins *pins, struct svm_pin_entry *entry)
 	pins->live--;
 }
 
+unsigned int svm_pins_live_count(const struct svm_pins *pins)
+{
+	return pins ? READ_ONCE(pins->live) : 0;
+}
+
 bool svm_pins_active(const struct svm_pins *pins)
 {
-	return pins && READ_ONCE(pins->live);
+	return svm_pins_live_count(pins) != 0;
 }
 
 unsigned long svm_pins_user_span(const struct svm_pins *pins, unsigned long pa)
 {
 	unsigned long remaining = 0;
-	unsigned int i;
+	unsigned int i, live;
 
 	if (!pins)
 		return 0;
-	for (i = 0; i < SVM_PIN_MAX; i++) {
+	for (i = 0, live = pins->live; i < SVM_PIN_MAX_SPANS && live; i++) {
 		const struct svm_pin_entry *entry = &pins->entries[i];
 
-		if (entry->token && pa >= entry->pa && pa - entry->pa < entry->length)
+		if (!entry->token)
+			continue;
+		live--;
+		if (pa >= entry->pa && pa - entry->pa < entry->length)
 			remaining = max(remaining, entry->length - (pa - entry->pa));
 	}
 	return remaining;
@@ -86,10 +92,10 @@ int svm_pin_span(struct mm_struct *mm, unsigned long va, unsigned long length,
 	}
 	if (pins->next_token == U32_MAX)
 		return -EOVERFLOW;
-	for (slot = 0; slot < SVM_PIN_MAX; slot++)
+	for (slot = 0; slot < SVM_PIN_MAX_SPANS; slot++)
 		if (!pins->entries[slot].token)
 			break;
-	if (slot == SVM_PIN_MAX)
+	if (slot == SVM_PIN_MAX_SPANS)
 		return -ENOMEM;
 	nr = ((last - first) >> PAGE_SHIFT) + 1;
 	pages = kvmalloc_array(nr, sizeof(*pages), GFP_KERNEL);
@@ -297,7 +303,7 @@ int svm_pins_clone(struct mm_struct *parent, struct mm_struct *child,
 	if (!copy)
 		return -ENOMEM;
 	copy->next_token = source->next_token;
-	for (i = 0; i < SVM_PIN_MAX; i++) {
+	for (i = 0; i < SVM_PIN_MAX_SPANS; i++) {
 		if (!source->entries[i].token)
 			continue;
 		ret = svm_pin_clone_entry(parent, child, &source->entries[i],
@@ -320,7 +326,7 @@ int svm_unpin_span(struct mm_struct *mm, u32 token)
 	mmap_assert_write_locked(mm);
 	if (!token || !pins)
 		return -EINVAL;
-	for (i = 0; i < SVM_PIN_MAX; i++) {
+	for (i = 0; i < SVM_PIN_MAX_SPANS; i++) {
 		if (pins->entries[i].token == token) {
 			svm_pin_release(pins, &pins->entries[i]);
 			return 0;
@@ -335,7 +341,7 @@ static void svm_pins_release_all(struct svm_pins *pins)
 
 	if (!pins)
 		return;
-	for (i = 0; i < SVM_PIN_MAX; i++)
+	for (i = 0; i < SVM_PIN_MAX_SPANS; i++)
 		if (pins->entries[i].token)
 			svm_pin_release(pins, &pins->entries[i]);
 }

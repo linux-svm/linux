@@ -1006,7 +1006,7 @@ static void uml_svm_cow_split(struct kunit *test, bool unmap)
 		*(u32 *)backing = initial[i];
 	}
 	mapped = atomic_long_read(&mmap_pages_allocated);
-	ret = dup_mmap(child, parent);
+	ret = dup_mmap(child, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;
@@ -1135,7 +1135,7 @@ static void uml_svm_fork_cow_test(struct kunit *test)
 		goto out;
 	*(u32 *)parent_backing = 0x12345678;
 	allocated = atomic_long_read(&mmap_pages_allocated);
-	ret = dup_mmap(child, parent);
+	ret = dup_mmap(child, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;
@@ -1146,7 +1146,7 @@ static void uml_svm_fork_cow_test(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, child_backing, parent_backing);
 	uml_svm_expect_cow_stats(test, &baseline, 1, 2 * PAGE_SIZE);
 	KUNIT_EXPECT_EQ(test, atomic_long_read(&mmap_pages_allocated), allocated);
-	ret = dup_mmap(third, parent);
+	ret = dup_mmap(third, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;
@@ -1287,7 +1287,7 @@ static void uml_svm_cow_exclusions_test(struct kunit *test)
 	if (ret != 1)
 		goto out;
 	*(u32 *)page_address(pin) = 0x12345678;
-	ret = dup_mmap(child, parent);
+	ret = dup_mmap(child, parent, 0);
 	uml_svm_expect_cow_stats(test, &baseline, 0, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
@@ -1351,7 +1351,7 @@ static void uml_svm_cow_kernel_writers_test(struct kunit *test)
 			goto out;
 		child->svm_runtime_ready = true;
 		child->svm_abi_era = 2;
-		ret = dup_mmap(child, parent);
+		ret = dup_mmap(child, parent, 0);
 		KUNIT_EXPECT_EQ(test, ret, 0);
 		if (ret)
 			goto out;
@@ -1434,7 +1434,7 @@ static void uml_svm_cow_presplit_stats_test(struct kunit *test)
 		vm_area_free(unpublished);
 	}
 	mmap_write_unlock(parent);
-	ret = dup_mmap(child, parent);
+	ret = dup_mmap(child, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;
@@ -1500,7 +1500,7 @@ static void uml_svm_cow_rollback_stats_test(struct kunit *test)
 	vma->vm_ops = &uml_svm_unsupported_cow_ops;
 	mmap_write_unlock(parent);
 	KUNIT_ASSERT_EQ(test, svm_cow_stats_checkpoint(0, 0, 0, 0), 0);
-	ret = dup_mmap(child, parent);
+	ret = dup_mmap(child, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, -EINVAL);
 	KUNIT_EXPECT_EQ(test, child->map_count, 1);
 	uml_svm_expect_cow_stats(test, &baseline, 1, PAGE_SIZE);
@@ -1552,7 +1552,7 @@ static void uml_svm_cow_checkpoint_stats_test(struct kunit *test)
 		KUNIT_FAIL(test, "mapping allocation failed");
 		goto out;
 	}
-	ret = dup_mmap(child, parent);
+	ret = dup_mmap(child, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;

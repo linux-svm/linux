@@ -1970,7 +1970,7 @@ static void arm_svm_pin_capacity_test(struct kunit *test)
 	struct svm_pin_out result;
 	struct page *page = NULL;
 	unsigned long backing, va;
-	u32 tokens[64];
+	u32 tokens[SVM_PIN_MAX_SPANS];
 	unsigned int i;
 	int ret;
 
@@ -2011,7 +2011,7 @@ static void arm_svm_pin_capacity_test(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, arch_svm_prctl(PR_SVM_UNPIN_SPAN, tokens[0], 0, 0, 0), 0);
 	KUNIT_EXPECT_EQ(test, arch_svm_prctl(PR_SVM_PIN_SPAN, va, 16, backing, 0), 0);
 	memcpy(&result, (void *)backing, sizeof(result));
-	KUNIT_EXPECT_EQ(test, result.token, 65U);
+	KUNIT_EXPECT_EQ(test, result.token, SVM_PIN_MAX_SPANS + 1U);
 	KUNIT_EXPECT_EQ(test, arch_svm_prctl(PR_SVM_UNPIN_SPAN, tokens[0], 0, 0, 0), -EINVAL);
 out:
 	kthread_unuse_mm(mm);
@@ -2628,14 +2628,14 @@ static void arm_svm_clone_contract_test(struct kunit *test)
 	args.fn = NULL;
 	parent->mm = NULL;
 	KUNIT_EXPECT_EQ(test, arm_svm_fork_pre_mm(parent, &args), 0);
-	/* The existing era2 private-fork admission policy is unchanged. */
+	/* Era2 private fork admits a child stack; dup_mmap validates its address. */
 	parent->mm = mm;
 	mm->svm_abi_era = 2;
 	mm->svm_tcb_size = 48;
 	args.flags = 0;
 	KUNIT_EXPECT_EQ(test, arm_svm_fork_pre_mm(parent, &args), 0);
 	args.stack = 1;
-	KUNIT_EXPECT_EQ(test, arm_svm_fork_pre_mm(parent, &args), -EOPNOTSUPP);
+	KUNIT_EXPECT_EQ(test, arm_svm_fork_pre_mm(parent, &args), 0);
 }
 
 static void arm_svm_eager_copy_test(struct kunit *test)
@@ -2643,7 +2643,7 @@ static void arm_svm_eager_copy_test(struct kunit *test)
 	struct mm_struct *parent, *child;
 	struct vm_area_struct *vma;
 	struct pt_regs regs = { .ARM_cpsr = PSR_T_BIT };
-	unsigned long va, pa, copy, start, before;
+	unsigned long va, va2, pa, pa2, copy, start, before;
 	unsigned int i;
 	int ret;
 
@@ -2703,6 +2703,33 @@ static void arm_svm_eager_copy_test(struct kunit *test)
 	*(u32 *)regs.ARM_sp = 0;
 	KUNIT_EXPECT_EQ(test, ret, -EPROTO);
 	mmap_write_unlock(parent);
+
+	/* A live split-stack link may leave the initial stack VMA. */
+	kthread_use_mm(parent);
+	va2 = vm_mmap(NULL, 0, PAGE_SIZE, PROT_READ | PROT_WRITE,
+		      MAP_PRIVATE | MAP_ANONYMOUS, 0);
+	kthread_unuse_mm(parent);
+	KUNIT_ASSERT_FALSE(test, IS_ERR_VALUE(va2));
+	mmap_read_lock(parent);
+	ret = svm_pagetable_lookup(parent->svm_pagetable, va2, &pa2);
+	mmap_read_unlock(parent);
+	KUNIT_ASSERT_EQ(test, ret, 0);
+	mmap_read_lock(parent);
+	ret = vma_lookup(parent, va) != vma_lookup(parent, va2);
+	mmap_read_unlock(parent);
+	KUNIT_ASSERT_TRUE(test, ret);
+	regs.ARM_ip = va2 + 128;
+	*(u32 *)regs.ARM_sp = regs.ARM_ip;
+	*(u32 *)(pa2 + 128) = 0;
+	mmap_write_lock(parent);
+	down_read(&nommu_region_sem);
+	ret = arm_svm_fork_eager_stack_locked(parent, &regs, &start);
+	up_read(&nommu_region_sem);
+	mmap_write_unlock(parent);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, start, 0UL);
+	*(u32 *)regs.ARM_sp = 0;
+	regs.ARM_ip = 0;
 
 	/* Successful eager copy, followed by repeated failure after backing copy. */
 	for (i = 0; i < 9; i++) {

@@ -24,6 +24,7 @@ int arm_svm_fork_eager_stack_locked(struct mm_struct *mm,
 {
 	struct vm_area_struct *first = NULL, *vma;
 	unsigned long source, va, pa, size, scratch;
+	bool split_stack = false;
 	unsigned int i;
 	int ret;
 
@@ -66,9 +67,9 @@ int arm_svm_fork_eager_stack_locked(struct mm_struct *mm,
 		if (!first)
 			first = vma;
 		else if (vma != first)
-			return -EOPNOTSUPP;
+			split_stack = true;
 		/* Eager child copying cannot make a prior parent COW stack writable. */
-		if (svm_vma_cow(first, first->vm_start))
+		if (svm_vma_cow(vma, vma->vm_start))
 			return -EOPNOTSUPP;
 		if (!i) {
 			pa += scratch;
@@ -77,7 +78,11 @@ int arm_svm_fork_eager_stack_locked(struct mm_struct *mm,
 		}
 		source = READ_ONCE(*(u32 *)pa);
 		if (!source) {
-			*vma_start = first->vm_start;
+			/*
+			 * A split stack spans more than one VMA.  Its complete
+			 * inherited chain must be copied before the child runs.
+			 */
+			*vma_start = split_stack ? 0 : first->vm_start;
 			return 0;
 		}
 	}
@@ -375,14 +380,33 @@ int arm_svm_fork_stage_frames_locked(struct task_struct *child,
 		return -EINVAL;
 	mmap_assert_write_locked(mm);
 	lockdep_assert_held(&nommu_region_sem);
-	if (!entry || args->fn || args->stack || (args->flags & CLONE_VM))
+	if ((!entry && !args->stack) || args->fn || (args->flags & CLONE_VM))
 		return -EOPNOTSUPP;
 	if (!thumb_mode(regs) || !IS_ALIGNED(regs->ARM_sp, 4))
 		return -EINVAL;
+	hardware_size = 32 + (regs->ARM_sp & 4);
+	if (args->stack) {
+		/* A new stack has no inherited frame records to rewrite. */
+		ret = arm_svm_frame_code(mm, regs->ARM_pc & ~1UL,
+					 &plan->pc_code);
+		if (ret)
+			return ret;
+		if (check_sub_overflow(regs->ARM_sp, hardware_size, &start))
+			return -EFAULT;
+		ret = svm_resolve_source_span(mm, start, hardware_size,
+					      VM_READ | VM_WRITE, true,
+					      &va, &pa);
+		if (ret)
+			return ret;
+		plan->sp = pa + hardware_size;
+		plan->ip = regs->ARM_ip;
+		plan->child = child;
+		plan->staged = true;
+		return 0;
+	}
 	ret = arm_svm_frame_entry(mm, regs, entry, plan);
 	if (ret)
 		return ret;
-	hardware_size = 32 + (regs->ARM_sp & 4);
 	plan->hardware_size = hardware_size;
 	if (check_sub_overflow(regs->ARM_sp, hardware_size, &start))
 		return -EFAULT;

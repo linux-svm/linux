@@ -159,6 +159,7 @@ static inline int init_new_context(struct task_struct *task, struct mm_struct *m
 {
 	/* A copied mm owns no arena and has no root installed for a new one. */
 	mm->context.svm_table = NULL;
+	atomic_set(&mm->context.svm_translations_ok, 0);
 	mm->svm_pagetable = NULL;
 	mm->svm_runtime_ready = false;
 	return 0;

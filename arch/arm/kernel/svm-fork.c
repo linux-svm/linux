@@ -392,6 +392,9 @@ int arm_svm_fork_stage_child_locked(struct task_struct *child,
 		return ret;
 	plan->child = child;
 	plan->staged = true;
+	/* The inherited anchor describes the parent's live stack only. */
+	if (args->stack)
+		return 0;
 	ret = arm_svm_fork_stage_anchor_locked(child, plan);
 	if (ret)
 		arm_svm_child_plan_discard(plan);
@@ -459,10 +462,10 @@ static int arm_svm_fork_precheck(const struct task_struct *parent,
 	if (args->fn || (args->flags & CLONE_VM) || !parent->mm ||
 	    !parent->mm->svm_abi_era)
 		return 0;
-	/* Initial support is an era2, original-stack, original-TLS private fork. */
+	/* Initial support is an era2, original-TLS private fork. */
 	if (parent->mm->svm_abi_era != 2 ||
 	    parent->mm->svm_tcb_size != SVM_ABI_TCB_SIZE ||
-	    args->stack || (args->flags & CLONE_SETTLS))
+	    (args->flags & CLONE_SETTLS))
 		return -EOPNOTSUPP;
 	return 0;
 }
@@ -601,6 +604,7 @@ int arm_svm_fork_prepare_child(struct task_struct *child,
 	struct arm_svm_sigaction_plan *actions = NULL;
 	struct arm_svm_child_plan *joint = NULL;
 	struct arm_svm_fork_entry entry;
+	const struct arm_svm_fork_entry *entry_ptr = &entry;
 	struct svm_fork_entry declared;
 	struct mm_struct *mm;
 	unsigned long continuation, pa, syscall_nr;
@@ -627,23 +631,32 @@ int arm_svm_fork_prepare_child(struct task_struct *child,
 		goto free_plans;
 	mmap_write_lock(mm);
 	down_read(&nommu_region_sem);
-	/* Consume the explicit cloned registry, never search instructions. */
+	/* Resolve the return site before checking inherited-stack entry records. */
 	ret = svm_resolve_source_span(mm, task_pt_regs(child)->ARM_pc, 2,
 				      VM_EXEC, false, &continuation, &pa);
 	if (ret)
 		goto discard;
-	ret = svm_registry_fork_entry(mm, continuation, &declared);
-	if (ret == -ENOENT) {
+	if (args->stack) {
+		/* A fresh stack has no inherited entry frames to rewrite. */
 		syscall_nr = task_pt_regs(child)->ARM_r7;
-		ret = arm_svm_fork_legacy_entry(syscall_nr, continuation, &entry);
-	} else if (!ret) {
-		entry.entry_va = declared.entry_va;
-		entry.continuation_va = declared.continuation_va;
-		entry.kind = declared.kind;
+		ret = syscall_nr == __NR_clone || syscall_nr == __NR_clone3 ?
+			0 : -EOPNOTSUPP;
+		entry_ptr = NULL;
+	} else {
+		ret = svm_registry_fork_entry(mm, continuation, &declared);
+		if (ret == -ENOENT) {
+			syscall_nr = task_pt_regs(child)->ARM_r7;
+			ret = arm_svm_fork_legacy_entry(syscall_nr, continuation,
+						&entry);
+		} else if (!ret) {
+			entry.entry_va = declared.entry_va;
+			entry.continuation_va = declared.continuation_va;
+			entry.kind = declared.kind;
+		}
 	}
 	if (ret)
 		goto discard;
-	ret = arm_svm_fork_stage_child_locked(child, args, &entry, joint);
+	ret = arm_svm_fork_stage_child_locked(child, args, entry_ptr, joint);
 	if (ret)
 		goto discard;
 	ret = arm_svm_fork_stage_sigactions_locked(child, args, joint, actions);

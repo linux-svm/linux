@@ -415,6 +415,14 @@ void free_initmem(void)
 	fix_kernmem_perms();
 
 	poison_init_mem(__init_begin, __init_end - __init_begin);
+	/*
+	 * The static PMSAv8 kernel region still covers the init pages.
+	 * Keep them out of the allocator while userspace cannot access them.
+	 */
+	if (IS_ENABLED(CONFIG_CPU_V7M) &&
+	    IS_ENABLED(CONFIG_ARM_MPU_PMSAV8_ONLY) &&
+	    !IS_ENABLED(CONFIG_ARM_SVM_TABLE))
+		return;
 	if (!machine_is_integrator() && !machine_is_cintegrator())
 		free_initmem_default(-1);
 }

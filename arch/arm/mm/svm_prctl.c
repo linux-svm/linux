@@ -231,7 +231,9 @@ long arch_svm_prctl(unsigned int option, unsigned long arg2,
 	case PR_GET_SVM_L1_TABLE:
 		if (arg3 || arg4)
 			break;
-		ret = arm_svm_put_word(mm, arg2, svm_pagetable_user_root(pt));
+		/* ld.so uses an uninstrumented local on a private clone stack. */
+		ret = arm_svm_put_output_word(mm, arg2,
+					      svm_pagetable_user_root(pt));
 		break;
 	case PR_SVM_PHYS2VIRT:
 		if (arg5 & ~(unsigned long)(PR_SVM_PHYS2VIRT_CURRENT |

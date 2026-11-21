@@ -106,11 +106,11 @@ static void uml_svm_share_visibility_test(struct kunit *test)
 	KUNIT_EXPECT_TRUE(test, svm_share_fork(vma));
 	mmap_write_unlock(parent);
 	KUNIT_EXPECT_EQ(test, share_call(parent, va, va + PAGE_SIZE), -EEXIST);
-	ret = dup_mmap(child, parent);
+	ret = dup_mmap(child, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;
-	ret = dup_mmap(third, child);
+	ret = dup_mmap(third, child, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;
@@ -212,7 +212,7 @@ static void uml_svm_share_clear_wipe_test(struct kunit *test)
 		goto out;
 	*(u32 *)backing = 0x12345678;
 	KUNIT_EXPECT_EQ(test, share_call(parent, backing, backing + PAGE_SIZE), 0);
-	ret = dup_mmap(old, parent);
+	ret = dup_mmap(old, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;
@@ -224,7 +224,7 @@ static void uml_svm_share_clear_wipe_test(struct kunit *test)
 		goto out;
 	}
 	KUNIT_EXPECT_EQ(test, *(u32 *)share_backing(old, va), replacement);
-	ret = dup_mmap(next, parent);
+	ret = dup_mmap(next, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;
@@ -240,7 +240,7 @@ static void uml_svm_share_clear_wipe_test(struct kunit *test)
 	vma = vma_lookup(parent, va);
 	vm_flags_set(vma, VM_WIPEONFORK);
 	mmap_write_unlock(parent);
-	ret = dup_mmap(wipe, parent);
+	ret = dup_mmap(wipe, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;
@@ -303,7 +303,7 @@ static void uml_svm_share_split_lifetime_test(struct kunit *test)
 	kthread_use_mm(parent);
 	KUNIT_EXPECT_EQ(test, sys_mprotect(va + PAGE_SIZE, PAGE_SIZE, PROT_READ), 0L);
 	kthread_unuse_mm(parent);
-	ret = dup_mmap(child, parent);
+	ret = dup_mmap(child, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;
@@ -413,7 +413,7 @@ static void uml_svm_share_draft_oom_test(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, *(u32 *)backing, 0x12345678U);
 	if (ret != -ENOMEM || !injected)
 		goto out;
-	ret = dup_mmap(child, parent);
+	ret = dup_mmap(child, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;
@@ -470,7 +470,7 @@ static void uml_svm_share_clone_oom_test(struct kunit *test)
 	if (ret)
 		goto out;
 	svm_share_test_fail_next_alloc(parent, SVM_SHARE_TEST_CLONE_ALLOC);
-	ret = dup_mmap(failed, parent);
+	ret = dup_mmap(failed, parent, 0);
 	injected = !svm_share_test_alloc_fault_pending();
 	svm_share_test_fail_next_alloc(NULL, SVM_SHARE_TEST_CLONE_ALLOC);
 	KUNIT_EXPECT_TRUE(test, injected);
@@ -505,7 +505,7 @@ static void uml_svm_share_clone_oom_test(struct kunit *test)
 		KUNIT_FAIL(test, "retry child allocation");
 		goto out;
 	}
-	ret = dup_mmap(next, parent);
+	ret = dup_mmap(next, parent, 0);
 	KUNIT_EXPECT_EQ(test, ret, 0);
 	if (ret)
 		goto out;
@@ -591,7 +591,7 @@ static int share_order_fork_thread(void *arg)
 {
 	struct share_order_actor *actor = arg;
 
-	actor->ret = dup_mmap(actor->child, actor->parent);
+	actor->ret = dup_mmap(actor->child, actor->parent, 0);
 	complete(&actor->done);
 	return 0;
 }

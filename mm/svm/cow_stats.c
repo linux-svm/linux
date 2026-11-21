@@ -119,6 +119,12 @@ void svm_cow_untrack_vma(struct vm_area_struct *vma)
 	}
 }
 
+void svm_cow_note_live_sp_exclusion(void)
+{
+	lockdep_assert_held_write(&nommu_region_sem);
+	svm_cow_gauges.excluded_live_sp_regions++;
+}
+
 /* Prove that split views still have one private MM owner and disjoint bytes. */
 int svm_region_owned_private(struct vm_area_struct *vma)
 {
@@ -171,6 +177,13 @@ int svm_region_owned_private(struct vm_area_struct *vma)
 		}
 	}
 	return found && count == region->vm_usage;
+}
+
+static atomic64_t svm_translations_unrepairable = ATOMIC64_INIT(0);
+
+void svm_note_translation_unrepairable(void)
+{
+	atomic64_inc(&svm_translations_unrepairable);
 }
 
 void svm_cow_stats_read(struct svm_cow_stats *stats)
@@ -235,10 +248,14 @@ static int svm_cow_stats_show(struct seq_file *seq, void *unused)
 
 	svm_cow_stats_read(&stats);
 	svm_share_stats_show(seq);
+	seq_printf(seq, "translations_unrepairable: %llu\n",
+		   (u64)atomic64_read(&svm_translations_unrepairable));
 	seq_printf(seq, "cow_shared_regions_now: %llu\n", stats.regions_now);
 	seq_printf(seq, "cow_shared_regions_hw: %llu\n", stats.regions_hw);
 	seq_printf(seq, "cow_shared_bytes_now: %llu\n", stats.bytes_now);
 	seq_printf(seq, "cow_shared_bytes_hw: %llu\n", stats.bytes_hw);
+	seq_printf(seq, "cow_excluded_live_sp_regions: %llu\n",
+		   stats.excluded_live_sp_regions);
 	svm_registry_stats_show(seq);
 	return 0;
 }

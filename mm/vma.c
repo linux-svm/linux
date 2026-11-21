@@ -516,6 +516,7 @@ static int check_split(struct vm_area_struct *vma, unsigned long addr)
 	if (!vma->vm_ops->may_split)
 		return 0;
 	return vma->vm_ops->may_split(vma, addr);
+}
 
 /* MMU resources and rmap updates around the shared split transaction. */
 int vma_split_dup(struct vm_area_struct *vma, struct vm_area_struct *new)
@@ -566,6 +567,8 @@ __must_check int
 __split_vma(struct vma_iterator *vmi, struct vm_area_struct *vma,
 	    unsigned long addr, int new_below)
 {
+	struct vma_prepare vp;
+	struct vm_area_struct *new;
 	int err;
 
 	WARN_ON(vma->vm_start >= addr);

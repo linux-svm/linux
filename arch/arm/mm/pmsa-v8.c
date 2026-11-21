@@ -14,6 +14,7 @@
 #include <linux/sched/task_stack.h>
 #include <linux/svm_mmap.h>
 #include <linux/svm_pagetable.h>
+#include <linux/svm_cow_stats.h>
 #include <asm/ptrace.h>
 #include <asm/opcodes.h>
 #include <asm/svm_table.h>
@@ -464,6 +465,8 @@ void pmsav8_svm_fault(struct pt_regs *regs, unsigned long exc_return)
 		}
 	}
 signal_fault:
+	if ((status & 0x83) == 0x82)
+		svm_note_translation_unrepairable();
 	mmap_read_lock(current->mm);
 	{
 		unsigned long va;
