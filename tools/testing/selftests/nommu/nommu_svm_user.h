@@ -5,6 +5,8 @@
 #include <stddef.h>
 
 unsigned int svm_test_load(const unsigned int *address);
+int svm_test_pointer_identity(void);
+int svm_test_ptrdiff(void);
 void svm_test_store(unsigned int *address, unsigned int value);
 void *sv_virt2phys(const void *address, size_t size);
 int svm_test_main(void);

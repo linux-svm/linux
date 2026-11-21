@@ -36,12 +36,35 @@ show_log()
 	sed 's/^/# /' "$1"
 }
 
+set_case_name()
+{
+	case "$1" in
+		1) case_name='GDB executable starts' ;;
+		2) case_name='symbol lookup and breakpoint insertion' ;;
+		3) case_name='launch, registers, backtrace, and continue' ;;
+		4) case_name='single-step linear' ;;
+		5) case_name='single-step taken' ;;
+		6) case_name='single-step clear_zf' ;;
+		7) case_name='single-step not_taken' ;;
+		8) case_name='single-step jump' ;;
+		9) case_name='single-step call' ;;
+		10) case_name='single-step return' ;;
+		11) case_name='single-step near_taken' ;;
+		12) case_name='single-step backward' ;;
+		13) case_name='single-step indirect_jump' ;;
+		14) case_name='single-step indirect_call' ;;
+		15) case_name='single-step syscall' ;;
+		16) case_name='single-step signal' ;;
+	esac
+}
+
 skip_all()
 {
 	reason=$1
 	while [ "$number" -lt "$plan" ]; do
 		number=$((number + 1))
-		echo "ok $number - UML GDB # SKIP $reason"
+		set_case_name "$number"
+		echo "ok $number - $case_name # SKIP $reason"
 	done
 	echo "# Totals: pass:0 fail:0 xfail:0 xpass:0 skip:$plan error:0"
 	exit "$KSFT_SKIP"
@@ -148,24 +171,7 @@ status=0
 show_log "$tmp_dir/gdb.log"
 
 for case_id in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
-	case "$case_id" in
-		1) case_name='GDB executable starts' ;;
-		2) case_name='symbol lookup and breakpoint insertion' ;;
-		3) case_name='launch, registers, backtrace, and continue' ;;
-		4) case_name='single-step linear' ;;
-		5) case_name='single-step taken' ;;
-		6) case_name='single-step clear_zf' ;;
-		7) case_name='single-step not_taken' ;;
-		8) case_name='single-step jump' ;;
-		9) case_name='single-step call' ;;
-		10) case_name='single-step return' ;;
-		11) case_name='single-step near_taken' ;;
-		12) case_name='single-step backward' ;;
-		13) case_name='single-step indirect_jump' ;;
-		14) case_name='single-step indirect_call' ;;
-		15) case_name='single-step syscall' ;;
-		16) case_name='single-step signal' ;;
-	esac
+	set_case_name "$case_id"
 	case_status=0
 	grep -q "GDB_RESULT_${case_id}=PASS" "$tmp_dir/gdb.log" || case_status=1
 	case "$case_id" in

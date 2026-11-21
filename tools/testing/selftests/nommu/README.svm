@@ -742,4 +742,4 @@ records `serial.log`, and enters the SVM-tagged carry rootfs BusyBox after the
 tests. Type `exit` to return to the init process and halt. This is a manual
 runtime probe, not an additional CI gate. The complete command and artifact
 arguments are in
-[`svm-integration-7.4/LOCAL-RUNTIME-SHELL.md`](../../../../../collaboration-notes/svm-integration-7.4/LOCAL-RUNTIME-SHELL.md) in the superproject's collaboration notes.
+[superproject LOCAL-RUNTIME-SHELL.md](https://actx2025shu-infra-gitlab.taild6e5db.ts.net/svm-private/svm-nommulinux/-/blob/svm-integration-7.4/collaboration-notes/svm-integration-7.4/LOCAL-RUNTIME-SHELL.md) in the superproject's collaboration notes.
