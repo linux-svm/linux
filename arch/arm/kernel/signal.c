@@ -681,10 +681,10 @@ setup_return(struct pt_regs *regs, struct ksignal *ksig,
 		 * directly -- no restorer_fd[0] read, no bounce thunk.
 		 */
 		if (fdpic && !era3) {
-#if !defined(CONFIG_MMU) || defined(CONFIG_SVM)
+#ifdef CONFIG_SVM
 			/*
-			 * NoMMU or SVM + W^X: there is no sigpage the CPU can
-			 * run, so the FDPIC bounce thunk would have to live in
+			 * Soft MMU with W^X has no executable sigpage, so the
+			 * FDPIC bounce thunk would have to live in
 			 * frame->retcode[] on the user stack -- and the stack
 			 * is not executable.  The thunk does nothing but load
 			 * the restorer's function descriptor (code, GOT) and
