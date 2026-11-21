@@ -6,7 +6,8 @@
    commands, package pins, images, and limitations are not evidence for the
    current integrated SVM profiles.  See
    ``tools/testing/selftests/nommu/README.svm`` and the integration reports
-   under ``collaboration-notes/svm-integration-7.4`` for current gates.
+   in the svm-private/svm-nommulinux superproject under
+   ``collaboration-notes/svm-integration-7.4`` for current gates.
 
 ====================
 SWMMU GCC plugin
