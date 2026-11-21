@@ -1205,4 +1205,34 @@ static int __init svm_decoder_selftest(void)
 		ARRAY_SIZE(svm_base_decode_vectors));
 	return 0;
 }
+#if IS_BUILTIN(CONFIG_KUNIT)
+#include <kunit/test.h>
+
+static int svm_decoder_test_result = -EINPROGRESS;
+
+static int __init svm_decoder_test_init(void)
+{
+	svm_decoder_test_result = svm_decoder_selftest();
+	return svm_decoder_test_result;
+}
+late_initcall(svm_decoder_test_init);
+
+static void svm_decoder_kunit_result(struct kunit *test)
+{
+	KUNIT_EXPECT_EQ(test, svm_decoder_test_result, 0);
+}
+
+static struct kunit_case svm_decoder_cases[] = {
+	KUNIT_CASE(svm_decoder_kunit_result),
+	{}
+};
+
+static struct kunit_suite svm_decoder_suite = {
+	.name = "arm_svm_fault_decoder",
+	.test_cases = svm_decoder_cases,
+};
+
+kunit_test_suite(svm_decoder_suite);
+#else
 late_initcall(svm_decoder_selftest);
+#endif
