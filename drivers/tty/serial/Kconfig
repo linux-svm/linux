@@ -1264,6 +1264,20 @@ config SERIAL_MPS2_UART_CONSOLE
 	select SERIAL_CORE_CONSOLE
 	select SERIAL_EARLYCON
 
+config SERIAL_RENESAS_RA_SCIB
+	bool "Renesas RA SCI_B UART port"
+	depends on ARCH_MPS2 || COMPILE_TEST
+	select SERIAL_CORE
+	help
+	  This driver supports the SCI_B UART ports on Renesas RA8
+	  microcontrollers (e.g. EK-RA8P1).
+
+config SERIAL_RENESAS_RA_SCIB_CONSOLE
+	bool "Renesas RA SCI_B UART console support"
+	depends on SERIAL_RENESAS_RA_SCIB
+	select SERIAL_CORE_CONSOLE
+	select SERIAL_EARLYCON
+
 config SERIAL_ARC
 	tristate "ARC UART driver support"
 	select SERIAL_CORE

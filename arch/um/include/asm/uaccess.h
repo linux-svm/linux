@@ -38,7 +38,7 @@ static inline int __access_ok(const void __user *ptr, unsigned long size)
 }
 #endif
 
-#ifdef CONFIG_UML_SVM_TABLE
+#ifdef CONFIG_SVM
 #define untagged_addr(addr) \
 	((__typeof__(addr))uml_svm_alias_to_va((unsigned long)(addr)))
 extern unsigned long raw_copy_from_user(void *to, const void __user *from,
@@ -143,7 +143,7 @@ um_nommu_svm_clear_user(void __user *to, unsigned long n)
 
 #include <asm-generic/uaccess.h>
 
-#ifdef CONFIG_UML_SVM_TABLE
+#ifdef CONFIG_SVM
 static __always_inline int uml_svm_get_user_fn(size_t size,
 					     const void __user *ptr, void *value)
 {

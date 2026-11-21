@@ -109,6 +109,11 @@
 
 	tst	r12, V7M_xPSR_FRAMEPTRALIGN
 	addne	r9, r9, #4
+#ifdef CONFIG_VFP
+	@ FP state lives in thread_info; only the reserved space matters here.
+	tst	lr, #EXC_RET_FTYPE_MASK
+	addeq	r9, r9, #V7M_FP_FRAME_SIZE
+#endif
 
 	@ store saved r12 using str to have a register to hold the base for stm
 	str	r8, [sp, #S_IP]
@@ -145,6 +150,23 @@
 	@ ensure bit 0 is cleared in the PC, otherwise behaviour is
 	@ unpredictable
 	bic	r4, #1
+
+#ifdef CONFIG_VFP
+	@ A task with FP state must keep CONTROL.FPCA, or its next FP instruction
+	@ would reset FPSCR and VPR. FType 0 keeps it, and LSPACT makes the
+	@ hardware leave the registers alone instead of loading the frame.
+	get_thread_info r12
+	ldr	r12, [r12, #TI_FLAGS]
+	tst	r12, #_TIF_USING_FPMVE
+	beq	.Lno_fp_frame\@
+	sub	r2, r2, #V7M_FP_FRAME_SIZE
+	bic	lr, lr, #EXC_RET_FTYPE_MASK
+	ldr	r6, =BASEADDR_V7M_SCB
+	ldr	r7, [r6, V7M_SCB_FPCCR]
+	orr	r7, r7, #V7M_SCB_FPCCR_LSPACT
+	str	r7, [r6, V7M_SCB_FPCCR]
+.Lno_fp_frame\@:
+#endif
 
 	@ write basic exception frame
 	stmdb	r2!, {r1, r3-r5}

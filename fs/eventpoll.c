@@ -283,7 +283,7 @@ struct epitem {
 	/* wakeup_source used when EPOLLWAKEUP is set */
 	struct wakeup_source __rcu *ws;
 
-	/* The structure that describe the interested events and the source fd */
+	/* Opaque userspace cookie, copied verbatim and never dereferenced here. */
 	struct epoll_event event;
 };
 

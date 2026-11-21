@@ -5,6 +5,7 @@
  *  Copyright (C) 1995-2009 Russell King
  */
 #include <linux/errno.h>
+#include <linux/mm.h>
 #include <linux/random.h>
 #include <linux/signal.h>
 #include <linux/personality.h>
@@ -12,20 +13,244 @@
 #include <linux/resume_user_mode.h>
 #include <linux/uprobes.h>
 #include <linux/syscalls.h>
+#include <linux/svm_sigframe.h>
+#include <linux/svm_stack.h>
 
 #include <asm/elf.h>
 #include <asm/cacheflush.h>
 #include <asm/traps.h>
+#include <asm/mpu.h>
 #include <asm/unistd.h>
 #include <asm/vfp.h>
+#include <asm/v7m.h>
 #include <asm/syscalls.h>
-#include <asm/svm_sigframe.h>
 
 #include "signal.h"
 
 extern const unsigned long sigreturn_codes[17];
 
 static unsigned long signal_return_offset;
+
+/*
+ * spec_fdpic-pa-tls §2.4: the frame stays 8-byte aligned after the
+ * svm_saved_got_pa/svm_pad pair, and svm_saved_got_pa sits exactly one word
+ * past retcode[] so setup_return() can reach it through @rc for either frame
+ * kind.
+ */
+static_assert(sizeof(struct sigframe) % 8 == 0);
+static_assert(sizeof(struct rt_sigframe) % 8 == 0);
+static_assert(offsetof(struct sigframe, svm_saved_got_pa) ==
+	      offsetof(struct sigframe, retcode) + 4 * sizeof(unsigned long));
+static_assert(offsetof(struct sigframe, uc) == 0);
+
+#ifdef CONFIG_SVM
+/* §2.4: tcbhead_t.__got_pa, the word r9 used to carry. */
+#define SVM_TCB_GOT_PA_OFFSET	0xcUL
+
+/*
+ * An era-2 FDPIC mm hands the GOT to a handler through the TCB instead of
+ * r9.  Only execve() changes the era, so a frame is returned from under the
+ * era it was set up under.
+ */
+static bool svm_era2_gotpa_active(void)
+{
+	return current->mm && current->mm->svm_abi_era == 2 &&
+	       IS_ENABLED(CONFIG_BINFMT_ELF_FDPIC) &&
+	       (current->personality & FDPIC_FUNCPTRS);
+}
+
+/*
+ * The TCB __got_pa word of current.
+ * TODO(svm-mmu): tp_value[0] is taken as a user VA; confirm the era-2 TLS
+ * ABI on the generic mm.
+ */
+static unsigned long __user *svm_tcb_got_word(void)
+{
+	return (unsigned long __user *)(current_thread_info()->tp_value[0] +
+					SVM_TCB_GOT_PA_OFFSET);
+}
+#else
+static inline bool svm_era2_gotpa_active(void) { return false; }
+#endif /* CONFIG_SVM */
+
+/*
+ * spec_era3-module-table §2.3: an era-3 mm takes handler and restorer as
+ * plain entry PAs, has no GOT handoff, and gets the frame's two reserved
+ * words written 0.  FDPIC_FUNCPTRS stays set for era 3, so the era decides.
+ */
+static inline bool svm_signal_era3(void)
+{
+#ifdef CONFIG_SVM
+	return svm_era3_active();
+#else
+	return false;
+#endif
+}
+
+/* Where get_sigframe() put the frame. */
+struct sigframe_place {
+	unsigned long sp;	/* the frame as the handler's sp: a PA under SVM */
+	bool altstack;		/* SVM: the frame is on the sigaltstack */
+};
+
+#ifdef CONFIG_SVM
+/*
+ * The user VA of [@pa, @pa + @size) on a stack block of current, or NULL if
+ * the range is not inside one block.  The CPU addresses a frame by PA (it
+ * becomes sp); the kernel writes and reads it by VA through uaccess.
+ */
+static void __user *svm_sigframe_va(unsigned long pa, unsigned long size)
+{
+	struct mm_struct *mm = current->mm;
+	unsigned long va;
+
+	mmap_read_lock(mm);
+	va = svm_stack_pa_to_va(mm, pa);
+	if (va && svm_stack_range_va_to_pa(mm, va, size) != pa)
+		va = 0;
+	mmap_read_unlock(mm);
+	return (void __user *)va;
+}
+
+/*
+ * The syscall==0 delivery takes its D-278 root from ip iff the interrupted
+ * PC is the return address of a returning svc (ip still holds the root the
+ * site parked before loading the syscall number into r7): the halfword
+ * before pc is svc 0, and the one before that does not start a 32-bit
+ * encoding.  A fault reading the text answers no (r7 is the root).
+ */
+static bool svm_sigframe_pc_in_ip_window(const struct pt_regs *regs)
+{
+	unsigned long pc = regs->ARM_pc;
+	u16 svc, before;
+
+	if (!thumb_mode(regs) || (pc & 1) || pc < 4)
+		return false;
+	if (get_user(svc, (u16 __user *)(pc - 2)) ||
+	    get_user(before, (u16 __user *)(pc - 4))) {
+		atomic_long_inc(&svm_stats_sigframe_root_decode_faults);
+		return false;
+	}
+	return svc == 0xDF00 && (before >> 11) < 0x1D;
+}
+
+static void svm_sigframe_remove(struct svm_sigframe_ledger *ledger,
+				unsigned int i)
+{
+	memmove(&ledger->records[i], &ledger->records[i + 1],
+		(ledger->count - i - 1) * sizeof(ledger->records[0]));
+	ledger->count--;
+	memset(&ledger->records[ledger->count], 0, sizeof(ledger->records[0]));
+}
+
+/* @a and @b lie in the same stack block of @mm.  Caller holds mmap_lock. */
+static bool svm_same_stack_block(struct mm_struct *mm, unsigned long a,
+				 unsigned long b)
+{
+	unsigned long lo = min(a, b), hi = max(a, b);
+	unsigned long va = svm_stack_pa_to_va(mm, lo);
+
+	return va && svm_stack_range_va_to_pa(mm, va, hi - lo + 1) == lo;
+}
+
+/*
+ * A record is dead when its stack block is gone, or when it lies below the
+ * live SP in the same block: frames nest downward, so a frame below the SP
+ * was left by a siglongjmp.  The SP rule is off while any recorded frame
+ * is on the altstack: an altstack carved out of another stack block, or
+ * disarmed by SS_AUTODISARM, makes its handler's SP look like a deeper SP
+ * of the block it lies in.
+ */
+void svm_sigframe_prune_dead(unsigned long sp)
+{
+	struct svm_sigframe_ledger *ledger = &current->svm_sigframes;
+	struct mm_struct *mm = current->mm;
+	bool by_sp = true;
+	unsigned int i;
+
+	if (!mm || !ledger->count)
+		return;
+	for (i = 0; i < ledger->count; i++)
+		by_sp &= !ledger->records[i].altstack;
+
+	mmap_read_lock(mm);
+	for (i = 0; i < ledger->count;) {
+		unsigned long frame = ledger->records[i].frame;
+
+		if (!svm_stack_pa_to_va(mm, frame) ||
+		    (by_sp && frame < sp && svm_same_stack_block(mm, frame, sp)))
+			svm_sigframe_remove(ledger, i);
+		else
+			i++;
+	}
+	mmap_read_unlock(mm);
+}
+
+/* A fresh delivery reuses the altstack top: no older frame on [@lo, @hi) is live. */
+static void svm_sigframe_drop_altstack(unsigned long lo, unsigned long hi)
+{
+	struct svm_sigframe_ledger *ledger = &current->svm_sigframes;
+	unsigned int i;
+
+	for (i = 0; i < ledger->count;) {
+		const struct svm_sigframe_record *r = &ledger->records[i];
+
+		if (r->altstack && r->frame >= lo && r->frame < hi)
+			svm_sigframe_remove(ledger, i);
+		else
+			i++;
+	}
+}
+
+static void svm_sigframe_record_delivery(const struct sigframe_place *place,
+					 unsigned long interrupted_sp,
+					 enum svm_sigframe_type type,
+					 enum svm_sigframe_root_reg root_reg)
+{
+	struct svm_sigframe_ledger *ledger = &current->svm_sigframes;
+
+	svm_sigframe_prune_dead(interrupted_sp);
+	if (ledger->count == SVM_SIGFRAME_LEDGER_MAX) {
+		ledger->overflow = true;
+		atomic_long_inc(&svm_stats_sigframe_delivery_overflows);
+		return;
+	}
+	ledger->records[ledger->count++] = (struct svm_sigframe_record) {
+		.frame = place->sp,
+		.type = type,
+		.root_reg = root_reg,
+		.altstack = place->altstack,
+	};
+}
+
+/* sigreturn from the frame at @frame: drop its record, carry its root. */
+static void svm_sigframe_consume(unsigned long frame)
+{
+	struct svm_sigframe_ledger *ledger = &current->svm_sigframes;
+	unsigned int i;
+
+	ledger->exit_root_reg_plus_one = 0;
+	for (i = ledger->count; i-- > 0;) {
+		if (ledger->records[i].frame == frame) {
+			ledger->exit_root_reg_plus_one =
+				ledger->records[i].root_reg + 1;
+			/*
+			 * The carry is valid for this sigreturn's exit only;
+			 * TIF_NOTIFY_RESUME sends the exit through
+			 * do_work_pending(), which clears it on every return.
+			 */
+			set_thread_flag(TIF_NOTIFY_RESUME);
+			svm_sigframe_remove(ledger, i);
+			return;
+		}
+	}
+}
+#else
+static inline void __user *svm_sigframe_va(unsigned long pa, unsigned long size)
+{
+	return (void __user *)pa;
+}
+#endif /* CONFIG_SVM */
 
 #ifdef CONFIG_IWMMXT
 
@@ -103,6 +328,12 @@ static int restore_iwmmxt_context(char __user **auxp)
 static int preserve_vfp_context(struct vfp_sigframe __user *frame)
 {
 	struct vfp_sigframe kframe;
+#ifdef CONFIG_ARM_M_FPMVE
+	struct mve_sigframe kmve = {
+		.magic = MVE_MAGIC,
+		.size = MVE_STORAGE_SIZE,
+	};
+#endif
 	int err = 0;
 
 	memset(&kframe, 0, sizeof(kframe));
@@ -113,12 +344,23 @@ static int preserve_vfp_context(struct vfp_sigframe __user *frame)
 	if (err)
 		return err;
 
+#ifdef CONFIG_ARM_M_FPMVE
+	/* The V7M VFP code carries VPR in fpinst. */
+	kmve.vpr = kframe.ufp_exc.fpinst;
+	kframe.ufp_exc.fpinst = 0;
+	if (__copy_to_user(frame + 1, &kmve, sizeof(kmve)))
+		return -EFAULT;
+#endif
+
 	return __copy_to_user(frame, &kframe, sizeof(kframe));
 }
 
 static int restore_vfp_context(char __user **auxp)
 {
 	struct vfp_sigframe frame;
+#ifdef CONFIG_ARM_M_FPMVE
+	struct mve_sigframe mve;
+#endif
 	int err;
 
 	err = __copy_from_user(&frame, *auxp, sizeof(frame));
@@ -129,6 +371,18 @@ static int restore_vfp_context(char __user **auxp)
 		return -EINVAL;
 
 	*auxp += sizeof(frame);
+
+#ifdef CONFIG_ARM_M_FPMVE
+	err = __copy_from_user(&mve, *auxp, sizeof(mve));
+	if (err)
+		return err;
+	if (mve.magic != MVE_MAGIC || mve.size != MVE_STORAGE_SIZE)
+		return -EINVAL;
+	*auxp += sizeof(mve);
+	/* VPR and the VFP registers go back in one step, see fpmve.c. */
+	frame.ufp_exc.fpinst = mve.vpr;
+#endif
+
 	return vfp_restore_user_hwstate(&frame.ufp, &frame.ufp_exc);
 }
 
@@ -182,15 +436,24 @@ static int restore_sigframe(struct pt_regs *regs, struct sigframe __user *sf)
 		err |= restore_vfp_context(&aux);
 #endif
 
+#ifdef CONFIG_SVM
+	/* §2.4: republish the interrupted GOT into the TCB; failure is a bad frame. */
+	if (err == 0 && svm_era2_gotpa_active()) {
+		unsigned long saved;
+
+		if (__get_user(saved, &sf->svm_saved_got_pa) ||
+		    put_user(saved, svm_tcb_got_word()))
+			return 1;
+	}
+#endif
+
 	return err;
 }
 
 asmlinkage int sys_sigreturn(struct pt_regs *regs)
 {
 	struct sigframe __user *frame;
-	unsigned long frame_source = regs->ARM_sp;
-	unsigned long user_frame;
-	struct pt_regs restored = *regs;
+	unsigned long frame_pa = regs->ARM_sp;
 
 	/* Always make any pending restarted system calls return -EINTR */
 	current->restart_block.fn = do_no_restart_syscall;
@@ -203,26 +466,21 @@ asmlinkage int sys_sigreturn(struct pt_regs *regs)
 	if (regs->ARM_sp & 7)
 		goto badframe;
 
-	if (arm_svm_sigframe_got_mode(current) &&
-	    regs->ARM_r9 != current_thread_info()->tp_value[0])
-		goto badframe;
-	if (arm_svm_sigframe_check_return(current, frame_source,
-					  ARM_SVM_SIGFRAME_LEGACY, &user_frame))
-		goto badframe;
-	frame = (struct sigframe __user *)user_frame;
-	if (!access_ok(frame, sizeof(*frame)))
-		goto badframe;
-	if (restore_sigframe(&restored, frame))
+	frame = svm_sigframe_va(frame_pa, sizeof(*frame));
+
+	if (!frame || !access_ok(frame, sizeof (*frame)))
 		goto badframe;
 
-	if (arm_svm_sigframe_complete_return(current, &restored, frame_source,
-					     ARM_SVM_SIGFRAME_LEGACY))
+	if (restore_sigframe(regs, frame))
 		goto badframe;
-	*regs = restored;
+
+#ifdef CONFIG_SVM
+	svm_sigframe_consume(frame_pa);
+#endif
+
 	return regs->ARM_r0;
 
 badframe:
-	arm_svm_sigframe_return(current, frame_source, ARM_SVM_SIGFRAME_LEGACY, -EFAULT);
 	force_sig(SIGSEGV);
 	return 0;
 }
@@ -230,9 +488,7 @@ badframe:
 asmlinkage int sys_rt_sigreturn(struct pt_regs *regs)
 {
 	struct rt_sigframe __user *frame;
-	unsigned long frame_source = regs->ARM_sp;
-	unsigned long user_frame;
-	struct pt_regs restored = *regs;
+	unsigned long frame_pa = regs->ARM_sp;
 
 	/* Always make any pending restarted system calls return -EINTR */
 	current->restart_block.fn = do_no_restart_syscall;
@@ -245,29 +501,24 @@ asmlinkage int sys_rt_sigreturn(struct pt_regs *regs)
 	if (regs->ARM_sp & 7)
 		goto badframe;
 
-	if (arm_svm_sigframe_got_mode(current) &&
-	    regs->ARM_r9 != current_thread_info()->tp_value[0])
+	frame = svm_sigframe_va(frame_pa, sizeof(*frame));
+
+	if (!frame || !access_ok(frame, sizeof (*frame)))
 		goto badframe;
-	if (arm_svm_sigframe_check_return(current, frame_source,
-					  ARM_SVM_SIGFRAME_RT, &user_frame))
-		goto badframe;
-	frame = (struct rt_sigframe __user *)user_frame;
-	if (!access_ok(frame, sizeof(*frame)))
-		goto badframe;
-	if (restore_sigframe(&restored, &frame->sig))
+
+	if (restore_sigframe(regs, &frame->sig))
 		goto badframe;
 
 	if (restore_altstack(&frame->sig.uc.uc_stack))
 		goto badframe;
 
-	if (arm_svm_sigframe_complete_return(current, &restored, frame_source,
-					     ARM_SVM_SIGFRAME_RT))
-		goto badframe;
-	*regs = restored;
+#ifdef CONFIG_SVM
+	svm_sigframe_consume(frame_pa);
+#endif
+
 	return regs->ARM_r0;
 
 badframe:
-	arm_svm_sigframe_return(current, frame_source, ARM_SVM_SIGFRAME_RT, -EFAULT);
 	force_sig(SIGSEGV);
 	return 0;
 }
@@ -324,19 +575,21 @@ setup_sigframe(struct sigframe __user *sf, struct pt_regs *regs, sigset_t *set)
 
 static inline void __user *
 get_sigframe(struct ksignal *ksig, struct pt_regs *regs, int framesize,
-	     struct arm_svm_sigframe_pending *pending)
+	     struct sigframe_place *place)
 {
 	unsigned long sp = sigsp(regs->ARM_sp, ksig);
 	void __user *frame;
 
-	/* A handled SVM altstack failure must not select the ordinary stack. */
-	if (!sp)
-		return NULL;
-
 	/*
 	 * ATPCS B01 mandates 8-byte alignment
 	 */
-	frame = (void __user *)((sp - framesize) & ~7);
+	place->sp = (sp - framesize) & ~7;
+#ifdef CONFIG_SVM
+	place->altstack = sp != regs->ARM_sp || on_sig_stack(regs->ARM_sp);
+	if (sp != regs->ARM_sp)
+		svm_sigframe_drop_altstack(sp - current->sas_ss_size, sp);
+#endif
+	frame = svm_sigframe_va(place->sp, framesize);
 
 	/*
 	 * Check that we can actually write to the signal frame.
@@ -344,32 +597,39 @@ get_sigframe(struct ksignal *ksig, struct pt_regs *regs, int framesize,
 	if (!access_ok(frame, framesize))
 		frame = NULL;
 
-	arm_svm_sigframe_set_location(pending, (unsigned long)frame, sp);
-	if (frame && arm_svm_sigframe_prepare(current, regs, pending))
-		return NULL;
-	if (frame && pending->got_mode)
-		return (void __user *)pending->record.frame_va;
 	return frame;
 }
 
 static int
 setup_return(struct pt_regs *regs, struct ksignal *ksig,
 	     unsigned long __user *rc, void __user *frame,
-	     struct arm_svm_sigframe_pending *pending)
+	     const struct sigframe_place *place,
+	     enum svm_sigframe_type sigframe_type,
+	     enum svm_sigframe_root_reg root_reg)
 {
 	unsigned long handler = (unsigned long)ksig->ka.sa.sa_handler;
 	unsigned long handler_fdpic_GOT = 0;
 	unsigned long retcode;
-	unsigned long frame_source = pending->got_mode ?
-		pending->record.frame_source : (unsigned long)frame;
-	unsigned long rc_source = frame_source +
-		((unsigned long)rc - (unsigned long)frame);
 	unsigned int idx, thumb = 0;
 	unsigned long cpsr = regs->ARM_cpsr & ~(PSR_f | PSR_E_BIT);
 	bool fdpic = IS_ENABLED(CONFIG_BINFMT_ELF_FDPIC) &&
 		     (current->personality & FDPIC_FUNCPTRS);
+	/* §2.4: era 2 hands the GOT over through the TCB, not through r9. */
+	bool era2_gotpa = fdpic && svm_era2_gotpa_active();
+	/* era3 §2.3: no descriptors, no GOT handoff (the mm's era, not fdpic). */
+	bool era3 = svm_signal_era3();
+#ifdef CONFIG_SVM_D278_ABI
+	/* setup_sigframe() has already saved BOTH interrupted registers. */
+	unsigned long interrupted_root = svm_sigframe_chain_root(
+		regs->ARM_r7, regs->ARM_ip, root_reg);
+#endif
+#ifdef CONFIG_SVM
+	/* The live SP before ARM_sp is pointed at the frame below. */
+	unsigned long interrupted_sp = regs->ARM_sp;
+#endif
 
-	if (fdpic) {
+	/* era3 §2.3 (a): sa_handler is already the entry PA. */
+	if (fdpic && !era3) {
 		unsigned long __user *fdpic_func_desc =
 					(unsigned long __user *)handler;
 		if (get_user(handler, &fdpic_func_desc[0]) ||
@@ -416,16 +676,36 @@ setup_return(struct pt_regs *regs, struct ksignal *ksig,
 
 	if (ksig->ka.sa.sa_flags & SA_RESTORER) {
 		retcode = (unsigned long)ksig->ka.sa.sa_restorer;
-		if (fdpic) {
-#ifdef CONFIG_ARM_SVM_TABLE
-			if (pending->got_mode) {
-				if (!thumb ||
-				    arm_svm_sigframe_stage_restorer(current, pending, retcode))
-					return -EFAULT;
-				retcode = pending->record.restorer_pc;
-				goto have_retcode;
-			}
-#endif
+		/*
+		 * era3 §2.3 (b): sa_restorer is a plain entry PA, entered
+		 * directly -- no restorer_fd[0] read, no bounce thunk.
+		 */
+		if (fdpic && !era3) {
+#if !defined(CONFIG_MMU) || defined(CONFIG_SVM)
+			/*
+			 * NoMMU or SVM + W^X: there is no sigpage the CPU can
+			 * run, so the FDPIC bounce thunk would have to live in
+			 * frame->retcode[] on the user stack -- and the stack
+			 * is not executable.  The thunk does nothing but load
+			 * the restorer's function descriptor (code, GOT) and
+			 * branch to it, so do the descriptor load here and
+			 * enter the restorer directly in its own executable
+			 * text mapping.
+			 *
+			 * r9 is deliberately left pointing at the handler's
+			 * GOT: the restorer is a leaf syscall stub
+			 * (mov r7,#__NR_sigreturn; svc 0) and never touches
+			 * it, and sys_sigreturn restores the whole register
+			 * set from the frame anyway.
+			 */
+			unsigned long __user *restorer_fd =
+					(unsigned long __user *)retcode;
+			unsigned long restorer_code;
+
+			if (__get_user(restorer_code, &restorer_fd[0]))
+				return 1;
+			retcode = restorer_code;
+#else
 			/*
 			 * We need code to load the function descriptor.
 			 * That code follows the standard sigreturn code
@@ -443,6 +723,7 @@ setup_return(struct pt_regs *regs, struct ksignal *ksig,
 				unsafe_put_user(retcode,                rc+3, efault);
 			}
 			goto rc_finish;
+#endif
 		}
 	} else {
 		idx = thumb << 1;
@@ -458,7 +739,7 @@ setup_return(struct pt_regs *regs, struct ksignal *ksig,
 			unsafe_put_user(sigreturn_codes[idx+1], rc+1, efault);
 		}
 
-rc_finish:
+rc_finish: __maybe_unused;
 #ifdef CONFIG_MMU
 		if (cpsr & MODE32_BIT) {
 			struct mm_struct *mm = current->mm;
@@ -473,26 +754,72 @@ rc_finish:
 		} else
 #endif
 		{
+			/* rc as the CPU sees it, in the frame at place->sp. */
+			unsigned long rc_cpu = place->sp +
+				((unsigned long)rc - (unsigned long)frame);
+
 			/*
 			 * Ensure that the instruction cache sees
 			 * the return code written onto the stack.
 			 */
-			flush_icache_range(rc_source, rc_source + 3 * sizeof(*rc));
+			flush_icache_range(rc_cpu, rc_cpu + 3 * sizeof(*rc));
 
-			retcode = rc_source + thumb;
+			retcode = rc_cpu + thumb;
 		}
 	}
 
-have_retcode:
-	if (arm_svm_sigframe_stage_got(current, pending, handler_fdpic_GOT))
-		return -EFAULT;
+#ifdef CONFIG_SVM
+	/*
+	 * spec_fdpic-pa-tls §2.4: save the TCB's __got_pa in the frame and
+	 * publish the handler's GOT there; r9 keeps naming the TCB.  A failed
+	 * access fails the delivery.
+	 */
+	if (era2_gotpa) {
+		unsigned long saved;
+
+		if (get_user(saved, svm_tcb_got_word()) ||
+		    __put_user(saved, rc + 4) || __put_user(0UL, rc + 5) ||
+		    put_user(handler_fdpic_GOT, svm_tcb_got_word()))
+			return 1;
+	}
+#endif
+#ifdef CONFIG_SVM
+	/* era3 §2.3 (c): the two reserved frame words are written 0. */
+	if (era3 && (__put_user(0UL, rc + 4) || __put_user(0UL, rc + 5)))
+		return 1;
+#endif
+
+#ifdef CONFIG_SVM
+	/* Every step that can fail the delivery is above this point. */
+	svm_sigframe_record_delivery(place, interrupted_sp, sigframe_type,
+				     root_reg);
+#endif
+
 	regs->ARM_r0 = ksig->sig;
-	regs->ARM_sp = frame_source;
+	regs->ARM_sp = place->sp;
 	regs->ARM_lr = retcode;
 	regs->ARM_pc = handler;
-	if (fdpic && !pending->got_mode)
+	/*
+	 * §2.4: era 2 deletes this write -- r9 is the thread-constant TCB
+	 * pointer, and the handler takes its GOT from the TCB word published
+	 * above.  Era 0/1 keep it verbatim.  era3 §2.3 (d): era 3 never writes
+	 * r9 either (the thread-constant TCB; the handler loads its own GOT
+	 * from MT[id]).
+	 */
+	if (fdpic && !era2_gotpa && !era3)
 		regs->ARM_r9 = handler_fdpic_GOT;
 	regs->ARM_cpsr = cpsr;
+
+#ifdef CONFIG_SVM_D278_ABI
+	/*
+	 * The handler's first D-278 prologue saves this live r7 as its link.
+	 * On a syscall return the interrupted r7 contains the syscall number,
+	 * while ip contains the parked root; otherwise the root is r7.  This
+	 * also seeds a nested handler from its own interrupted chain.  The
+	 * saved sigcontext above retains the original r7 and ip for sigreturn.
+	 */
+	regs->ARM_r7 = interrupted_root;
+#endif
 
 	return 0;
 
@@ -502,9 +829,11 @@ efault:
 
 static int
 setup_frame(struct ksignal *ksig, sigset_t *set, struct pt_regs *regs,
-	    struct arm_svm_sigframe_pending *pending)
+	    enum svm_sigframe_root_reg root_reg)
 {
-	struct sigframe __user *frame = get_sigframe(ksig, regs, sizeof(*frame), pending);
+	struct sigframe_place place;
+	struct sigframe __user *frame = get_sigframe(ksig, regs, sizeof(*frame),
+						     &place);
 	int err = 0;
 
 	if (!frame)
@@ -517,16 +846,19 @@ setup_frame(struct ksignal *ksig, sigset_t *set, struct pt_regs *regs,
 
 	err |= setup_sigframe(frame, regs, set);
 	if (err == 0)
-		err = setup_return(regs, ksig, frame->retcode, frame, pending);
+		err = setup_return(regs, ksig, frame->retcode, frame, &place,
+				   SVM_SIGFRAME_LEGACY, root_reg);
 
 	return err;
 }
 
 static int
 setup_rt_frame(struct ksignal *ksig, sigset_t *set, struct pt_regs *regs,
-	       struct arm_svm_sigframe_pending *pending)
+	       enum svm_sigframe_root_reg root_reg)
 {
-	struct rt_sigframe __user *frame = get_sigframe(ksig, regs, sizeof(*frame), pending);
+	struct sigframe_place place;
+	struct rt_sigframe __user *frame = get_sigframe(ksig, regs,
+							sizeof(*frame), &place);
 	int err = 0;
 
 	if (!frame)
@@ -542,7 +874,8 @@ setup_rt_frame(struct ksignal *ksig, sigset_t *set, struct pt_regs *regs,
 	err |= __save_altstack(&frame->sig.uc.uc_stack, regs->ARM_sp);
 	err |= setup_sigframe(&frame->sig, regs, set);
 	if (err == 0)
-		err = setup_return(regs, ksig, frame->sig.retcode, frame, pending);
+		err = setup_return(regs, ksig, frame->sig.retcode, frame, &place,
+				   SVM_SIGFRAME_RT, root_reg);
 
 	if (err == 0) {
 		/*
@@ -550,11 +883,9 @@ setup_rt_frame(struct ksignal *ksig, sigset_t *set, struct pt_regs *regs,
 		 * arguments for the signal handler.
 		 *   -- Peter Maydell <pmaydell@chiark.greenend.org.uk> 2000-12-06
 		 */
-		regs->ARM_r1 = pending->got_mode ? pending->record.frame_source :
-			(unsigned long)&frame->info;
-		regs->ARM_r2 = pending->got_mode ?
-			pending->record.frame_source + offsetof(struct rt_sigframe, sig.uc) :
-			(unsigned long)&frame->sig.uc;
+		/* As the handler addresses the frame: through its sp. */
+		regs->ARM_r1 = place.sp + offsetof(struct rt_sigframe, info);
+		regs->ARM_r2 = place.sp + offsetof(struct rt_sigframe, sig.uc);
 	}
 
 	return err;
@@ -566,33 +897,46 @@ efault:
 /*
  * OK, we're invoking a handler
  */	
-static void handle_signal(struct ksignal *ksig, struct pt_regs *regs)
+static void handle_signal(struct ksignal *ksig, struct pt_regs *regs,
+			  int syscall)
 {
 	sigset_t *oldset = sigmask_to_save();
-	struct arm_svm_sigframe_pending pending;
-	enum arm_svm_sigframe_kind kind = ksig->ka.sa.sa_flags & SA_SIGINFO ?
-		ARM_SVM_SIGFRAME_RT : ARM_SVM_SIGFRAME_LEGACY;
+	enum svm_sigframe_root_reg root_reg = SVM_SIGFRAME_ROOT_R7;
 	int ret;
+
+	if (syscall) {
+		root_reg = SVM_SIGFRAME_ROOT_IP;
+#ifdef CONFIG_SVM
+	} else if (current->svm_sigframes.exit_root_reg_plus_one) {
+		root_reg = current->svm_sigframes.exit_root_reg_plus_one - 1;
+		atomic_long_inc(&svm_stats_sigframe_root_carry);
+	} else if (svm_sigframe_pc_in_ip_window(regs)) {
+		root_reg = SVM_SIGFRAME_ROOT_IP_WINDOW;
+		atomic_long_inc(&svm_stats_sigframe_root_window);
+#endif
+	}
+#ifdef CONFIG_SVM
+	/* The carry describes the context replaced by this delivery only. */
+	current->svm_sigframes.exit_root_reg_plus_one = 0;
+#endif
 
 	/*
 	 * Perform fixup for the pre-signal frame.
 	 */
 	rseq_signal_deliver(ksig, regs);
-	arm_svm_sigframe_begin(current, regs->ARM_sp, kind, &pending);
 
 	/*
 	 * Set up the stack frame
 	 */
 	if (ksig->ka.sa.sa_flags & SA_SIGINFO)
-		ret = setup_rt_frame(ksig, oldset, regs, &pending);
+		ret = setup_rt_frame(ksig, oldset, regs, root_reg);
 	else
-		ret = setup_frame(ksig, oldset, regs, &pending);
+		ret = setup_frame(ksig, oldset, regs, root_reg);
 
 	/*
 	 * Check that the resulting registers are actually sane.
 	 */
 	ret |= !valid_user_regs(regs);
-	ret = arm_svm_sigframe_complete(current, regs, &pending, ret);
 
 	signal_setup_done(ret, ksig, 0);
 }
@@ -658,7 +1002,7 @@ static int do_signal(struct pt_regs *regs, int syscall)
 				regs->ARM_pc = continue_addr;
 			}
 		}
-		handle_signal(&ksig, regs);
+		handle_signal(&ksig, regs, syscall);
 	} else {
 		/* no handler */
 		restore_saved_sigmask();
@@ -683,10 +1027,34 @@ do_work_pending(struct pt_regs *regs, unsigned int thread_flags, int syscall)
 		if (likely(thread_flags & _TIF_NEED_RESCHED)) {
 			schedule();
 		} else {
-			if (unlikely(!user_mode(regs)))
+			if (unlikely(!user_mode(regs))) {
+#ifdef CONFIG_SVM
+				/* L-53 X-1: no exit keeps the sigreturn carry. */
+				current->svm_sigframes.exit_root_reg_plus_one = 0;
+#endif
 				return 0;
+			}
 			local_irq_enable();
-			if (thread_flags & (_TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL)) {
+			if (thread_flags & _TIF_SVM_PEND) {
+				/*
+				 * An access the MPU stopped and its handler
+				 * could not settle without sleeping: let the mm
+				 * fault it in now, ahead of the signal branch,
+				 * so that it runs against the faulting frame.
+				 */
+				clear_thread_flag(TIF_SVM_PEND);
+#ifdef CONFIG_SVM_FAULT_HANDLER
+				{
+					struct svm_pending_op *op =
+						&current->svm_pending_op;
+					unsigned int kind = op->kind;
+
+					op->kind = SVM_PEND_NONE;
+					if (!fatal_signal_pending(current))
+						pmsav8_svm_resume_work(op, kind);
+				}
+#endif
+			} else if (thread_flags & (_TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL)) {
 				int restart = do_signal(regs, syscall);
 				if (unlikely(restart)) {
 					/*
@@ -694,11 +1062,17 @@ do_work_pending(struct pt_regs *regs, unsigned int thread_flags, int syscall)
 					 * Deal with it without leaving
 					 * the kernel space.
 					 */
+#ifdef CONFIG_SVM
+					current->svm_sigframes.exit_root_reg_plus_one = 0;
+#endif
 					return restart;
 				}
 				syscall = 0;
 			} else if (thread_flags & _TIF_UPROBE) {
 				uprobe_notify_resume(regs);
+			} else if (IS_ENABLED(CONFIG_ARM_M_FPMVE) &&
+				   (thread_flags & _TIF_FOREIGN_FPSTATE)) {
+				fpmve_restore_current();
 			} else {
 				resume_user_mode_work(regs);
 			}
@@ -706,6 +1080,9 @@ do_work_pending(struct pt_regs *regs, unsigned int thread_flags, int syscall)
 		local_irq_disable();
 		thread_flags = read_thread_flags();
 	} while (thread_flags & _TIF_WORK_MASK);
+#ifdef CONFIG_SVM
+	current->svm_sigframes.exit_root_reg_plus_one = 0;
+#endif
 	return 0;
 }
 

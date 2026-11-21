@@ -38,7 +38,9 @@ obj-$(CONFIG_BINFMT_SCRIPT)	+= binfmt_script.o
 obj-$(CONFIG_BINFMT_ELF)	+= binfmt_elf.o
 obj-$(CONFIG_COMPAT_BINFMT_ELF)	+= compat_binfmt_elf.o
 obj-$(CONFIG_BINFMT_ELF_FDPIC)	+= binfmt_elf_fdpic.o
+ifndef CONFIG_MMU
 obj-$(CONFIG_SVM)		+= svm_abi_note.o
+endif
 obj-$(CONFIG_SVM_ABI_KUNIT_TEST) += svm_abi_note_test.o
 obj-$(CONFIG_BINFMT_FLAT)	+= binfmt_flat.o
 

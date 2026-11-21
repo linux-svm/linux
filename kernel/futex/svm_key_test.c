@@ -12,7 +12,7 @@
 
 #include "futex.h"
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 /* Keep canonical addresses distinct from the test kernel's native backing. */
 #ifdef CONFIG_64BIT
 #define SVM_KEY_BASE 0x1000000000UL
@@ -483,5 +483,5 @@ static struct kunit_suite svm_futex_key_suite = {
 };
 
 kunit_test_suite(svm_futex_key_suite);
-#endif /* CONFIG_SVM_USER_MAPPINGS */
+#endif /* NOMMU SVM */
 MODULE_LICENSE("GPL");

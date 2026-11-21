@@ -153,7 +153,13 @@ do {								\
 		    (elf_addr_t)current->mm->context.vdso);	\
 } while (0)
 #endif
+/*
+ * No sigpage under SVM: the CPU would fetch it by a VA that is not its PA,
+ * and it would sit in the RAM range that VA == PA text mappings need.
+ */
+#ifndef CONFIG_SVM
 #define ARCH_HAS_SETUP_ADDITIONAL_PAGES 1
+#endif
 struct linux_binprm;
 int arch_setup_additional_pages(struct linux_binprm *, int);
 #endif

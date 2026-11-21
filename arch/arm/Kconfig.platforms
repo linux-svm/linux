@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 menu "Platform selection"
-	depends on MMU
+	depends on ARM_HW_MMU
 
 comment "CPU Core family selection"
 

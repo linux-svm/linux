@@ -1,14 +1,22 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #ifndef _LINUX_SVM_PIN_H
 #define _LINUX_SVM_PIN_H
-
 #include <linux/types.h>
+struct mm_struct;
+
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+struct svm_pin_out;
+int svm_pin_span(struct mm_struct *, unsigned long, unsigned long,
+		 struct svm_pin_out __user *);
+int svm_unpin_span(struct mm_struct *, u32);
+void svm_pin_release_all(struct mm_struct *);
+int svm_pin_dup_mmap(struct mm_struct *, struct mm_struct *);
+#else
 #include <uapi/linux/svm_prctl.h>
 
-struct mm_struct;
 struct svm_pins;
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 /* Caller holds mmap_lock for write, without holding nommu_region_sem. */
 int svm_pin_span(struct mm_struct *mm, unsigned long va, unsigned long length,
 		 struct svm_pin_out *result);
@@ -40,5 +48,6 @@ static inline bool svm_pins_active(const struct svm_pins *pins)
 {
 	return false;
 }
+#endif
 #endif
 #endif

@@ -9,6 +9,7 @@
  * vma_internal.h and external VMA API declarations in vma.h.
  */
 #include "vma_internal.h"
+#include <linux/svm_stack.h>
 #include "vma.h"
 
 struct mmap_state {
@@ -2432,6 +2433,10 @@ static int __mmap_new_vma(struct mmap_state *map, struct vm_area_struct **vmap,
 	/* Invoke callbacks. */
 	if (map->vm_file)
 		error = __mmap_new_file_vma(map, vma);
+#ifdef CONFIG_SVM
+	else if (vma_test(vma, VMA_SVM_STACK_BIT))
+		error = svm_stack_setup(vma);
+#endif
 	else if (!is_anon)
 		error = shmem_zero_setup(vma);
 

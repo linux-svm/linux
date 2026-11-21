@@ -15,7 +15,7 @@ struct svm_cow_stats {
 	u64 excluded_live_sp_regions;
 };
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 bool svm_region_cow_enabled(void);
 void svm_region_cow_set_enabled(bool enabled);
 /* Region ownership operations require nommu_region_sem held for write. */

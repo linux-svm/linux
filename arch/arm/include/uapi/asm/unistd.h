@@ -37,5 +37,7 @@
 #define __ARM_NR_usr32			(__ARM_NR_BASE+4)
 #define __ARM_NR_set_tls		(__ARM_NR_BASE+5)
 #define __ARM_NR_get_tls		(__ARM_NR_BASE+6)
+/* CONFIG_SVM page fault: r0 = address, r1 = 1 for a store.  Draft number. */
+#define __ARM_NR_svm_fault		(__ARM_NR_BASE+7)
 
 #endif /* _UAPI__ASM_ARM_UNISTD_H */

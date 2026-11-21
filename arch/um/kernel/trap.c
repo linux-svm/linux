@@ -91,7 +91,7 @@ void segv_handler(int sig, struct siginfo *unused_si, struct uml_pt_regs *regs,
 		regs->is_user = 1;
 #endif
 
-#ifdef CONFIG_UML_SVM_TABLE
+#ifdef CONFIG_SVM
 	/* A repaired COW alias can retry the unchanged host instruction/frame. */
 	if (UPT_IS_USER(regs) && SEGV_IS_FIXABLE(fi) &&
 	    FAULT_WRITE(*fi) && !FAULT_EXEC(*fi) &&

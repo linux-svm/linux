@@ -220,7 +220,7 @@ asmlinkage int do_v7m_invalid_entry(struct pt_regs *regs, u32 exc_ret)
 	 * derived, and on a stacking failure the frame is stale.  Handler-mode
 	 * activations -- a nested fault, including one taken inside SVCall --
 	 * therefore stay KERNEL faults and panic.  This is the same witness,
-	 * for the same reason, as mpu_fault_from_user() (arch/arm/mm/pmsa-v8.c).
+	 * for the same reason, as pmsav8_fault_from_user() (arch/arm/mm/pmsa-v8.c).
 	 */
 	if ((exc_ret & EXC_RET_THREADMODE_PROCESSSTACK) !=
 	    EXC_RET_THREADMODE_PROCESSSTACK)
@@ -261,6 +261,17 @@ asmlinkage int do_v7m_invalid_entry(struct pt_regs *regs, u32 exc_ret)
 		pr_emerg("v7m: frame-unsafe CFSR %08x reached the frame-consuming path -- staying terminal (P-232)\n",
 			 cfsr);
 		return 0;
+	}
+
+	/*
+	 * A task's first FP instruction traps: give it FP state and retry.
+	 * (From the playground's v7m_invalid_entry(), which this file replaces.)
+	 */
+	if (IS_ENABLED(CONFIG_ARM_M_FPMVE) && vect == 6 &&
+	    (cfsr & V7M_SCB_CFSR_UFSR_NOCP) && fpmve_handle_nocp()) {
+		writel_relaxed(V7M_SCB_CFSR_UFSR_NOCP,
+			       BASEADDR_V7M_SCB + V7M_SCB_CFSR);
+		return 1;
 	}
 
 	switch (vect) {
@@ -327,7 +338,7 @@ asmlinkage int do_v7m_invalid_entry(struct pt_regs *regs, u32 exc_ret)
 		return 0;
 
 	/*
-	 * W1C, exactly as mpu_pmsav8_fault_handler() does for MMFSR: writing
+	 * W1C, exactly as pmsav8_fault_handler() does for MMFSR: writing
 	 * back the value just read clears precisely the bits that were set --
 	 * including MMARVALID/BFARVALID -- so the next fault's status, and the
 	 * next *FAR, are its own.  Done only now, after every non-recoverable

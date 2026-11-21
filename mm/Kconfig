@@ -2,19 +2,9 @@
 
 menu "Memory Management options"
 
-config SVM
-	bool "Software virtual memory ABI support"
-	depends on !MMU
-	default n
-	help
-	  Track the SVM ABI era declared by NOMMU FDPIC executables and
-	  provide common interfaces for architecture-specific SVM backends.
-	  This does not select a virtual-address implementation by itself.
-	  An architecture backend must be enabled separately.
-
 config SVM_ABI_KUNIT_TEST
 	bool "Test SVM ELF ABI note parsing"
-	depends on SVM && KUNIT
+	depends on SVM && !MMU && KUNIT
 	default n
 	help
 	  Validate the era 2 and era 3 SVM ELF note formats, including
@@ -22,27 +12,73 @@ config SVM_ABI_KUNIT_TEST
 	  must fail before a new executable image is committed.
 	  Enable this with KUnit on a NOMMU SVM build.
 
-config SVM_USER_HELPERS
+#
+# An architecture selects this when it can run user space whose page tables
+# no hardware walks: it provides the page-table entry format that compiled
+# user code reads, a trap or system-call entry for svm_user_fault(), and a
+# kernel that runs without page tables of its own.
+#
+config ARCH_SUPPORTS_SVM
 	bool
-	depends on SVM
-	help
-	  Selected by architecture backends that implement the SVM prctl
-	  helper operations. Page-table storage alone does not supply the
-	  user helper ABI or architecture-specific root publication.
 
-config SVM_USER_MAPPINGS
-	bool
-	depends on SVM
+config SVM
+	bool "Software virtual memory"
+	depends on ARCH_SUPPORTS_SVM
+	# The generic MM backend needs allocator-free svm_map_write() sections.
+	depends on !MMU || SLUB_TINY
+	select ARCH_WANTS_VMALLOC_NOMMU if MMU
+	select BINFMT_ELF_FDPIC if MMU
 	help
-	  Selected by architecture backends that attach an SVM page table
-	  to each mm. Keep user virtual ranges in the common VMA tree and
-	  physical backing in NOMMU regions. Table publication and native
-	  access to backing remain the architecture's responsibility.
+	  Translate user addresses in software. ARM uses the generic MM
+	  page tables without a hardware walker. NOMMU UML uses SAS page
+	  tables and page-aware usercopy. Its host alias range is reserved
+	  for one root and 512 leaf tables on a single-CPU kernel.
+
+config ARCH_SUPPORTS_SVM_HARDWARE_PROTECTION
+	bool
+
+# The CPU writes exception frames onto the user stack with no fault to fill
+# a missing page in (Arm M-profile): a stack block gets all its PTEs, and
+# their protection, when it is made, or the mmap, exec or fork fails.
+config ARCH_SVM_STACK_PREFAULT
+	bool
+
+config SVM_HARDWARE_PROTECTION
+	bool "Per-process memory protection by hardware for SVM"
+	depends on SVM && MMU && ARCH_SUPPORTS_SVM_HARDWARE_PROTECTION
+	default y
+	help
+	  Let user code reach a physical page only while a PTE of its own mm
+	  allows it, and trap every other access through a physical address
+	  (include/linux/svm_hwprot.h, mm/svm/svm-hwprot.c).  The hardware is
+	  used like a TLB for access rights: an MPU on Arm Cortex-M
+	  (ARM_MPU_TRANSPARENT_EXPAND); host mprotect() for nommu UML.
+
+	  Without it there is no per-process protection: user code can reach
+	  all memory the kernel lets user mode reach, nothing traps a
+	  physical address that is not its own, and SVM relies on the
+	  translation in user code alone.
+
+	  If unsure, say 'Y'.
 
 #
 # For some reason microblaze and nios2 hard code SWAP=n.  Hopefully we can
 # add proper SWAP support to them, in which case this can be remove.
 #
+#
+# An architecture selects this when CONFIG_MMU manages user address spaces
+# only and the kernel itself cannot remap memory: vmalloc() is then backed by
+# kmalloc(), as on !MMU.
+#
+config ARCH_WANTS_VMALLOC_NOMMU
+	bool
+
+config VMALLOC_NOMMU
+	def_bool !MMU || ARCH_WANTS_VMALLOC_NOMMU
+
+config MMU_VMALLOC
+	def_bool MMU && !VMALLOC_NOMMU
+
 config ARCH_NO_SWAP
 	bool
 

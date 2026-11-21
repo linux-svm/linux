@@ -83,7 +83,7 @@ static void svm_abi_layout_test(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, found.tcb_size, 208U);
 	KUNIT_EXPECT_TRUE(test, arch_svm_valid_tcb_size(48));
 	KUNIT_EXPECT_FALSE(test, arch_svm_valid_tcb_size(40));
-#ifdef CONFIG_UML_SVM_TABLE
+#ifdef CONFIG_SVM
 	KUNIT_EXPECT_TRUE(test, arch_svm_valid_tcb_size(208));
 #else
 	KUNIT_EXPECT_FALSE(test, arch_svm_valid_tcb_size(208));

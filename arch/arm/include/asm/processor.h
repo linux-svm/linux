@@ -18,9 +18,15 @@
 #include <asm/vdso/processor.h>
 
 #ifdef __KERNEL__
+#ifdef CONFIG_SVM
+/* Stacks get VAs below RAM, which holds the VA == PA text mappings. */
+#define STACK_TOP	PAGE_OFFSET
+#define STACK_TOP_MAX	PAGE_OFFSET
+#else
 #define STACK_TOP	((current->personality & ADDR_LIMIT_32BIT) ? \
 			 TASK_SIZE : TASK_SIZE_26)
 #define STACK_TOP_MAX	TASK_SIZE
+#endif
 #endif
 
 struct debug_info {

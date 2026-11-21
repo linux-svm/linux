@@ -10,6 +10,7 @@
 #include <linux/clk.h>
 #include <linux/clockchips.h>
 #include <linux/clocksource.h>
+#include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -37,6 +38,13 @@ struct clockevent_mps2 {
 static void __iomem *sched_clock_base;
 
 static u64 notrace mps2_sched_read(void)
+{
+	return ~readl_relaxed(sched_clock_base + TIMER_VALUE);
+}
+
+static struct delay_timer mps2_timer_delay;
+
+static unsigned long mps2_delay_read(void)
 {
 	return ~readl_relaxed(sched_clock_base + TIMER_VALUE);
 }
@@ -232,6 +240,10 @@ static int __init mps2_clocksource_init(struct device_node *np)
 
 	sched_clock_base = base;
 	sched_clock_register(mps2_sched_read, 32, rate);
+
+	mps2_timer_delay.read_current_timer = mps2_delay_read;
+	mps2_timer_delay.freq = rate;
+	register_current_timer_delay(&mps2_timer_delay);
 
 	return 0;
 

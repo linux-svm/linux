@@ -5,6 +5,11 @@
 #ifndef _ASMARM_UACCESS_H
 #define _ASMARM_UACCESS_H
 
+/* SVM: no hardware translates a user address for the kernel. */
+#ifdef CONFIG_SVM
+#include <asm/uaccess-softmmu.h>
+#else
+
 /*
  * User space memory access functions
  */
@@ -704,5 +709,7 @@ static inline void *arm_svm_scalar_bytes(void *value, unsigned int storage,
 extern long strncpy_from_user(char *dest, const char __user *src, long count);
 
 extern __must_check long strnlen_user(const char __user *str, long n);
+
+#endif /* CONFIG_SVM */
 
 #endif /* _ASMARM_UACCESS_H */

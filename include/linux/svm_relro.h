@@ -5,7 +5,7 @@
 struct mm_struct;
 struct vm_area_struct;
 struct svm_relros;
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 int svm_relro_request(struct mm_struct *mm, unsigned long start,
 		      unsigned long end, unsigned long arg4, unsigned long arg5);
 int svm_relro_clone(struct mm_struct *child, struct mm_struct *parent);

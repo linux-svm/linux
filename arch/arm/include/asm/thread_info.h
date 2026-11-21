@@ -71,7 +71,9 @@ struct thread_info {
 	struct cpu_context_save	cpu_context;	/* cpu context */
 	__u32			abi_syscall;	/* ABI type and syscall nr */
 	unsigned long		tp_value[2];	/* TLS registers */
+#ifndef CONFIG_CPU_V7M
 	union fp_state		fpstate __attribute__((aligned(8)));
+#endif
 	union vfp_state		vfpstate;
 #ifdef CONFIG_ARM_SVM_TABLE
 	struct pmsav8_svm_cache svm_mpu_cache;
@@ -150,7 +152,10 @@ extern int vfp_restore_user_hwstate(struct user_vfp *,
 #define TIF_NOTIFY_RESUME	2	/* callback before returning to user */
 #define TIF_UPROBE		3	/* breakpointed or singlestepping */
 #define TIF_NOTIFY_SIGNAL	4	/* signal notifications exist */
+#define TIF_FOREIGN_FPSTATE	5	/* M-profile FP registers are not this task's */
+#define TIF_SVM_PEND		9	/* SVM deferred return-to-user work */
 
+#define TIF_USING_FPMVE		16	/* task has M-profile FP state */
 #define TIF_USING_IWMMXT	17
 #define TIF_MEMDIE		18	/* is terminating due to OOM killer */
 #define TIF_RESTORE_SIGMASK	19
@@ -169,6 +174,9 @@ extern int vfp_restore_user_hwstate(struct user_vfp *,
 #define _TIF_SYSCALL_TRACEPOINT	(1 << TIF_SYSCALL_TRACEPOINT)
 #define _TIF_SECCOMP		(1 << TIF_SECCOMP)
 #define _TIF_NOTIFY_SIGNAL	(1 << TIF_NOTIFY_SIGNAL)
+#define _TIF_FOREIGN_FPSTATE	(1 << TIF_FOREIGN_FPSTATE)
+#define _TIF_USING_FPMVE		(1 << TIF_USING_FPMVE)
+#define _TIF_SVM_PEND		(1 << TIF_SVM_PEND)
 #define _TIF_USING_IWMMXT	(1 << TIF_USING_IWMMXT)
 
 /* Checks for any syscall work in entry-common.S */
@@ -180,7 +188,8 @@ extern int vfp_restore_user_hwstate(struct user_vfp *,
  */
 #define _TIF_WORK_MASK		(_TIF_NEED_RESCHED | _TIF_SIGPENDING | \
 				 _TIF_NOTIFY_RESUME | _TIF_UPROBE | \
-				 _TIF_NOTIFY_SIGNAL)
+				 _TIF_NOTIFY_SIGNAL | _TIF_FOREIGN_FPSTATE | \
+				 _TIF_SVM_PEND)
 
 #endif /* __KERNEL__ */
 #endif /* __ASM_ARM_THREAD_INFO_H */

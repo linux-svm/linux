@@ -28,7 +28,9 @@ endif
 # using lib_ here won't override already available weak symbols
 obj-$(CONFIG_UACCESS_WITH_MEMCPY) += uaccess_with_memcpy.o
 
-lib-$(CONFIG_MMU) += $(mmu-y)
+# The uaccess routines that rely on the hardware MMU.
+lib-$(CONFIG_ARM_HW_MMU) += $(mmu-y)
+lib-$(CONFIG_SVM) += copy_page.o
 
 ifeq ($(CONFIG_CPU_32v3),y)
   lib-y	+= io-readsw-armv3.o io-writesw-armv3.o

@@ -88,6 +88,14 @@ extern phys_addr_t arm_lowmem_limit;
 
 void __init bootmem_init(void);
 void arm_mm_memblock_reserve(void);
+#ifdef CONFIG_ARM_MPU
+bool pmsav8_keep_initmem(void);
+#else
+static inline bool pmsav8_keep_initmem(void)
+{
+	return false;
+}
+#endif
 #ifdef CONFIG_CMA_AREAS
 void dma_contiguous_remap(void);
 #else

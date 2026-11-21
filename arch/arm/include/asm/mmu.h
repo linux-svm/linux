@@ -4,6 +4,11 @@
 
 #ifdef CONFIG_MMU
 
+#ifdef CONFIG_ARM_MPU_TRANSPARENT_EXPAND
+#include <linux/types.h>
+#include <asm/mpu.h>
+#endif
+
 typedef struct {
 #ifdef CONFIG_CPU_HAS_ASID
 	atomic64_t	id;
@@ -18,6 +23,19 @@ typedef struct {
 #ifdef CONFIG_BINFMT_ELF_FDPIC
 	unsigned long	exec_fdpic_loadmap;
 	unsigned long	interp_fdpic_loadmap;
+#endif
+#ifdef CONFIG_ARM_MPU_TRANSPARENT_EXPAND
+	/*
+	 * The per-process MPU (arch/arm/mm/pmsa-v8-user.c): every region of
+	 * the mm, by physical address and most recently used first, without a
+	 * lock (see the top of pmsa-v8-user.c).  pmsav8_hw_table caches the
+	 * user table built from the LRU; pmsav8_regions_changed says it must be
+	 * built again.
+	 */
+	struct rb_root	pmsav8_region_tree;
+	struct list_head pmsav8_region_lru;
+	bool		pmsav8_regions_changed;
+	struct pmsav8_hw_table pmsav8_hw_table;
 #endif
 } mm_context_t;
 

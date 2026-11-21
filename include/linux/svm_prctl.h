@@ -5,7 +5,7 @@
 #include <uapi/linux/svm_prctl.h>
 
 /*
- * Backends selecting SVM_USER_HELPERS implement the SVM prctl family.
+ * NOMMU SVM backends implement the SVM prctl family.
  * They validate the process ABI, user arguments and architecture state,
  * and acquire the owning mm's mapping lock as needed.
  */

@@ -34,6 +34,8 @@
 #include <asm/spectre.h>
 #include <asm/unistd.h>
 #include <asm/traps.h>
+#include <linux/svm.h>
+#include <linux/svm_fault.h>
 #include <asm/ptrace.h>
 #include <asm/unwind.h>
 #include <asm/tls.h>
@@ -647,12 +649,34 @@ asmlinkage int arm_syscall(int no, struct pt_regs *regs)
 		regs->ARM_cpsr |= MODE32_BIT;
 		return regs->ARM_r0;
 
+#ifdef CONFIG_SVM
+	/*
+	 * The page fault, as a system call: user code found no usable entry
+	 * for r0 in its page-table walk.  0 means "retry the walk".
+	 */
+	case NR(svm_fault): {
+		int err = svm_user_fault(regs->ARM_r0,
+					 regs->ARM_r1 ? FAULT_FLAG_WRITE : 0);
+
+		if (err == -EFAULT)
+			force_sig_fault(SIGSEGV, SEGV_MAPERR,
+					(void __user *)regs->ARM_r0);
+		return err;
+	}
+#endif
+
 	case NR(set_tls):
 		set_tls(regs->ARM_r0);
 		return 0;
 
-	case NR(get_tls):
+	case NR(get_tls): {
+#ifdef CONFIG_SVM
+		atomic_long_inc(&svm_stats_get_tls_calls);
+		atomic_long_inc(&current->mm->svm_mm_stats[
+				SVM_MM_STAT_GET_TLS_CALLS]);
+#endif
 		return current_thread_info()->tp_value[0];
+	}
 
 	default:
 		/* Calls 9f00xx..9f07ff are defined to return -ENOSYS

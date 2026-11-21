@@ -178,7 +178,7 @@ void arch_set_stack_to_current(void)
 
 	os_x86_set_hostfs();
 
-#if IS_ENABLED(CONFIG_UML_SVM_TABLE)
+#if IS_ENABLED(CONFIG_SVM)
 	if (uml_svm_table_activate(current->mm))
 		panic("SVM: failed to activate table aliases\n");
 #endif

@@ -569,6 +569,7 @@ static int gpr_set(struct task_struct *target,
 	return 0;
 }
 
+#ifndef CONFIG_CPU_V7M
 static int fpa_get(struct task_struct *target,
 		   const struct user_regset *regset,
 		   struct membuf to)
@@ -588,6 +589,8 @@ static int fpa_set(struct task_struct *target,
 		&thread->fpstate,
 		0, sizeof(struct user_fp));
 }
+
+#endif /* !CONFIG_CPU_V7M */
 
 #ifdef CONFIG_VFP
 /*
@@ -669,7 +672,9 @@ static int vfp_set(struct task_struct *target,
 
 enum arm_regset {
 	REGSET_GPR,
+#ifndef CONFIG_CPU_V7M
 	REGSET_FPR,
+#endif
 #ifdef CONFIG_VFP
 	REGSET_VFP,
 #endif
@@ -684,6 +689,7 @@ static const struct user_regset arm_regsets[] = {
 		.regset_get = gpr_get,
 		.set = gpr_set
 	},
+#ifndef CONFIG_CPU_V7M
 	[REGSET_FPR] = {
 		/*
 		 * For the FPA regs in fpstate, the real fields are a mixture
@@ -696,11 +702,15 @@ static const struct user_regset arm_regsets[] = {
 		.regset_get = fpa_get,
 		.set = fpa_set
 	},
+#endif
 #ifdef CONFIG_VFP
 	[REGSET_VFP] = {
 		/*
 		 * Pretend that the VFP regs are word-sized, since the FPSCR is
 		 * a single word dangling at the end of struct user_vfp:
+		 *
+		 * TODO: VPR on M-profile MVE needs its own regset. user_vfp has
+		 * a fixed size, so debuggers and core dumps do not see VPR yet.
 		 */
 		USER_REGSET_NOTE_TYPE(ARM_VFP),
 		.n = ARM_VFPREGS_SIZE / sizeof(u32),
@@ -751,6 +761,7 @@ long arch_ptrace(struct task_struct *child, long request,
 						    datap);
 			break;
 
+#ifndef CONFIG_CPU_V7M
 		case PTRACE_GETFPREGS:
 			ret = copy_regset_to_user(child,
 						  &user_arm_view, REGSET_FPR,
@@ -764,6 +775,7 @@ long arch_ptrace(struct task_struct *child, long request,
 						    0, sizeof(union fp_state),
 						    datap);
 			break;
+#endif
 
 #ifdef CONFIG_IWMMXT
 		case PTRACE_GETWMMXREGS:

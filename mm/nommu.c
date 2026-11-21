@@ -114,245 +114,6 @@ unsigned int kobjsize(const void *objp)
 	return folio_size(folio);
 }
 
-void vfree(const void *addr)
-{
-	kfree(addr);
-}
-EXPORT_SYMBOL(vfree);
-
-void *__vmalloc_noprof(unsigned long size, gfp_t gfp_mask)
-{
-	/*
-	 *  You can't specify __GFP_HIGHMEM with kmalloc() since kmalloc()
-	 * returns only a logical address.
-	 */
-	return kmalloc_noprof(size, (gfp_mask | __GFP_COMP) & ~__GFP_HIGHMEM);
-}
-EXPORT_SYMBOL(__vmalloc_noprof);
-
-void *vrealloc_node_align_noprof(const void *p, size_t size, unsigned long align,
-				 gfp_t flags, int node)
-{
-	return krealloc_noprof(p, size, (flags | __GFP_COMP) & ~__GFP_HIGHMEM);
-}
-
-void *__vmalloc_node_range_noprof(unsigned long size, unsigned long align,
-		unsigned long start, unsigned long end, gfp_t gfp_mask,
-		pgprot_t prot, unsigned long vm_flags, int node,
-		const void *caller)
-{
-	return __vmalloc_noprof(size, gfp_mask);
-}
-
-void *__vmalloc_node_noprof(unsigned long size, unsigned long align, gfp_t gfp_mask,
-		int node, const void *caller)
-{
-	return __vmalloc_noprof(size, gfp_mask);
-}
-
-static void *__vmalloc_user_flags(unsigned long size, gfp_t flags)
-{
-	void *ret;
-
-	ret = __vmalloc(size, flags);
-	if (ret) {
-		struct vm_area_struct *vma;
-
-		mmap_write_lock(current->mm);
-		vma = find_vma(current->mm, (unsigned long)ret);
-		if (vma)
-			vm_flags_set(vma, VM_USERMAP);
-		mmap_write_unlock(current->mm);
-	}
-
-	return ret;
-}
-
-void *vmalloc_user_noprof(unsigned long size)
-{
-	return __vmalloc_user_flags(size, GFP_KERNEL | __GFP_ZERO);
-}
-EXPORT_SYMBOL(vmalloc_user_noprof);
-
-struct page *vmalloc_to_page(const void *addr)
-{
-	return virt_to_page(addr);
-}
-EXPORT_SYMBOL(vmalloc_to_page);
-
-unsigned long vmalloc_to_pfn(const void *addr)
-{
-	return page_to_pfn(virt_to_page(addr));
-}
-EXPORT_SYMBOL(vmalloc_to_pfn);
-
-long vread_iter(struct iov_iter *iter, const char *addr, size_t count)
-{
-	/* Don't allow overflow */
-	if ((unsigned long) addr + count < count)
-		count = -(unsigned long) addr;
-
-	return copy_to_iter(addr, count, iter);
-}
-
-/*
- *	vmalloc  -  allocate virtually contiguous memory
- *
- *	@size:		allocation size
- *
- *	Allocate enough pages to cover @size from the page level
- *	allocator and map them into contiguous kernel virtual space.
- *
- *	For tight control over page level allocator and protection flags
- *	use __vmalloc() instead.
- */
-void *vmalloc_noprof(unsigned long size)
-{
-	return __vmalloc_noprof(size, GFP_KERNEL);
-}
-EXPORT_SYMBOL(vmalloc_noprof);
-
-/*
- *	vmalloc_huge_node  -  allocate virtually contiguous memory, on a node
- *
- *	@size:		allocation size
- *	@gfp_mask:	flags for the page level allocator
- *	@node:          node to use for allocation or NUMA_NO_NODE
- *
- *	Allocate enough pages to cover @size from the page level
- *	allocator and map them into contiguous kernel virtual space.
- *
- *	Due to NOMMU implications the node argument and HUGE page attribute is
- *	ignored.
- */
-void *vmalloc_huge_node_noprof(unsigned long size, gfp_t gfp_mask, int node)
-{
-	return __vmalloc_noprof(size, gfp_mask);
-}
-
-/*
- *	vzalloc - allocate virtually contiguous memory with zero fill
- *
- *	@size:		allocation size
- *
- *	Allocate enough pages to cover @size from the page level
- *	allocator and map them into contiguous kernel virtual space.
- *	The memory allocated is set to zero.
- *
- *	For tight control over page level allocator and protection flags
- *	use __vmalloc() instead.
- */
-void *vzalloc_noprof(unsigned long size)
-{
-	return __vmalloc_noprof(size, GFP_KERNEL | __GFP_ZERO);
-}
-EXPORT_SYMBOL(vzalloc_noprof);
-
-/**
- * vmalloc_node - allocate memory on a specific node
- * @size:	allocation size
- * @node:	numa node
- *
- * Allocate enough pages to cover @size from the page level
- * allocator and map them into contiguous kernel virtual space.
- *
- * For tight control over page level allocator and protection flags
- * use __vmalloc() instead.
- */
-void *vmalloc_node_noprof(unsigned long size, int node)
-{
-	return vmalloc_noprof(size);
-}
-EXPORT_SYMBOL(vmalloc_node_noprof);
-
-/**
- * vzalloc_node - allocate memory on a specific node with zero fill
- * @size:	allocation size
- * @node:	numa node
- *
- * Allocate enough pages to cover @size from the page level
- * allocator and map them into contiguous kernel virtual space.
- * The memory allocated is set to zero.
- *
- * For tight control over page level allocator and protection flags
- * use __vmalloc() instead.
- */
-void *vzalloc_node_noprof(unsigned long size, int node)
-{
-	return vzalloc_noprof(size);
-}
-EXPORT_SYMBOL(vzalloc_node_noprof);
-
-/**
- * vmalloc_32  -  allocate virtually contiguous memory (32bit addressable)
- *	@size:		allocation size
- *
- *	Allocate enough 32bit PA addressable pages to cover @size from the
- *	page level allocator and map them into contiguous kernel virtual space.
- */
-void *vmalloc_32_noprof(unsigned long size)
-{
-	return __vmalloc_noprof(size, GFP_KERNEL);
-}
-EXPORT_SYMBOL(vmalloc_32_noprof);
-
-/**
- * vmalloc_32_user - allocate zeroed virtually contiguous 32bit memory
- *	@size:		allocation size
- *
- * The resulting memory area is 32bit addressable and zeroed so it can be
- * mapped to userspace without leaking data.
- *
- * VM_USERMAP is set on the corresponding VMA so that subsequent calls to
- * remap_vmalloc_range() are permissible.
- */
-void *vmalloc_32_user_noprof(unsigned long size)
-{
-	/*
-	 * We'll have to sort out the ZONE_DMA bits for 64-bit,
-	 * but for now this can simply use vmalloc_user() directly.
-	 */
-	return vmalloc_user_noprof(size);
-}
-EXPORT_SYMBOL(vmalloc_32_user_noprof);
-
-void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_t prot)
-{
-	BUG();
-	return NULL;
-}
-EXPORT_SYMBOL(vmap);
-
-void vunmap(const void *addr)
-{
-	BUG();
-}
-EXPORT_SYMBOL(vunmap);
-
-void *vm_map_ram(struct page **pages, unsigned int count, int node)
-{
-	BUG();
-	return NULL;
-}
-EXPORT_SYMBOL(vm_map_ram);
-
-void vm_unmap_ram(const void *mem, unsigned int count)
-{
-	BUG();
-}
-EXPORT_SYMBOL(vm_unmap_ram);
-
-void vm_unmap_aliases(void)
-{
-}
-EXPORT_SYMBOL_GPL(vm_unmap_aliases);
-
-void free_vm_area(struct vm_struct *area)
-{
-	BUG();
-}
-EXPORT_SYMBOL_GPL(free_vm_area);
-
 int vm_insert_page(struct vm_area_struct *vma, unsigned long addr,
 		   struct page *page)
 {
@@ -476,7 +237,7 @@ static void validate_nommu_regions(void)
 }
 #endif
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#ifdef CONFIG_SVM
 /* Serialized by nommu_region_sem. Zero means unknown, never a reused ID. */
 static u64 svm_last_region_origin;
 
@@ -949,7 +710,7 @@ static int do_mmap_shared_file(struct vm_area_struct *vma)
 
 static void *svm_alloc_user_backing(struct mm_struct *mm, size_t length, gfp_t gfp)
 {
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#ifdef CONFIG_SVM
 	return svm_allocator_alloc_exact(svm_pagetable_allocator(mm->svm_pagetable),
 					 length, gfp);
 #else
@@ -1098,7 +859,7 @@ unsigned long do_mmap(struct file *file,
 		return -ENOMEM;
 
 	len = PAGE_ALIGN(len);
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#ifdef CONFIG_SVM
 	/* The ramfs direct lookup only acquires and releases page-cache refs. */
 	if (file && file->f_op == &ramfs_file_operations &&
 	    (flags & MAP_PRIVATE) && !(prot & PROT_WRITE) && !current->ptrace &&
@@ -1828,7 +1589,7 @@ static struct vm_region *svm_copy_backing(struct vm_area_struct *vma,
 		ret = -EFAULT;
 		goto unlock_source;
 	}
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#ifdef CONFIG_SVM
 	if (destination != vma->vm_mm) {
 		struct svm_allocator *allocator =
 			svm_pagetable_allocator(destination->svm_pagetable);
@@ -1895,7 +1656,7 @@ static int svm_realloc_backing(struct vm_area_struct *vma, unsigned long length)
 	return 0;
 }
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#ifdef CONFIG_SVM
 static int svm_private_needs_copy(struct vm_area_struct *vma)
 {
 	struct vm_region *region = vma->vm_region;
@@ -2153,7 +1914,7 @@ int nommu_svm_prepare_write(struct vm_area_struct *vma, bool nowait)
 	__put_nommu_region(old);
 	return 0;
 }
-#endif /* CONFIG_SVM_USER_MAPPINGS */
+#endif /* NOMMU SVM */
 
 static unsigned long svm_move_mapping(struct vm_area_struct *vma,
 				      unsigned long length, unsigned long flags,
@@ -2430,21 +2191,6 @@ int vm_iomap_memory(struct vm_area_struct *vma, phys_addr_t start, unsigned long
 }
 EXPORT_SYMBOL(vm_iomap_memory);
 
-int remap_vmalloc_range(struct vm_area_struct *vma, void *addr,
-			unsigned long pgoff)
-{
-	unsigned int size = vma->vm_end - vma->vm_start;
-
-	if (!(vma->vm_flags & VM_USERMAP))
-		return -EINVAL;
-
-	vma->vm_start = (unsigned long)(addr + (pgoff << PAGE_SHIFT));
-	vma->vm_end = vma->vm_start + size;
-
-	return 0;
-}
-EXPORT_SYMBOL(remap_vmalloc_range);
-
 vm_fault_t filemap_fault(struct vm_fault *vmf)
 {
 	BUG();
@@ -2566,7 +2312,7 @@ int access_process_vm(struct task_struct *tsk, unsigned long addr, void *buf, in
 }
 EXPORT_SYMBOL_GPL(access_process_vm);
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#ifdef CONFIG_SVM
 static int svm_copy_remote_string(struct mm_struct *mm, unsigned long source,
 				  char *buffer, unsigned long length)
 {
@@ -2685,7 +2431,7 @@ int __copy_remote_mm_str(struct mm_struct *mm, unsigned long addr,
 	if (mmap_read_lock_killable(mm))
 		return ret;
 	addr = untagged_addr_remote(mm, addr);
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#ifdef CONFIG_SVM
 	if (svm_mmap_enabled(mm)) {
 		ret = svm_copy_remote_string(mm, addr, buf, len);
 		goto out;
@@ -2815,7 +2561,7 @@ subsys_initcall(init_admin_reserve);
 static struct svm_fork_group *svm_fork_find_group(struct svm_fork_plan *plan,
 						  struct vm_area_struct *vma)
 {
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#ifdef CONFIG_SVM
 	unsigned int low = 0, high = plan ? plan->count : 0;
 	u64 origin = vma->vm_region->svm_fork_origin;
 
@@ -2839,7 +2585,7 @@ static struct vm_region *svm_copy_group(struct mm_struct *mm,
 					struct svm_fork_plan *plan,
 					struct svm_fork_group *group)
 {
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#ifdef CONFIG_SVM
 	struct svm_allocator *allocator = svm_pagetable_allocator(mm->svm_pagetable);
 #endif
 	struct svm_fork_piece *pieces = &plan->pieces[group->first];
@@ -2863,7 +2609,7 @@ static struct vm_region *svm_copy_group(struct mm_struct *mm,
 						 length, 0, false, &source);
 		if (!ret && source != piece->source)
 			ret = -ESTALE;
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#ifdef CONFIG_SVM
 		if (!ret && allocator) {
 			unsigned long canonical;
 
@@ -3113,7 +2859,7 @@ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm,
 		vma_iter_init(&vmi, oldmm, 0);
 	}
 #endif
-#ifdef CONFIG_UML_SVM_TABLE
+#ifdef CONFIG_SVM
 	/* The child returns through its inherited stack before it can fault. */
 	if (oldmm == current->mm) {
 		unsigned long stack = child_stack ?: current_user_stack_pointer();

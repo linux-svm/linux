@@ -54,7 +54,7 @@ int svm_allocator_reback_lock(struct svm_allocator *allocator, bool nowait);
 void svm_allocator_reback_unlock(struct svm_allocator *allocator);
 bool svm_allocator_history_matches(struct svm_allocator *allocator,
 				   const struct svm_history *view);
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 /* Call with the reback lock and mmap_lock, without nommu_region_sem. */
 int svm_allocator_prepare_reback(struct vm_area_struct *vma,
 				 struct svm_history **view, struct svm_history **draft);

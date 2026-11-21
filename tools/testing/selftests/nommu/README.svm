@@ -10,7 +10,7 @@ same GCC version that built that plugin:
     /tmp/svm-selftests/nommu_svm_test
 
 Run the resulting static PIE in a single-CPU NOMMU SAS UML guest with
-CONFIG_UML_SVM_TABLE enabled. It emits TAP and returns KSFT_SKIP on a kernel
+CONFIG_SVM enabled. It emits TAP and returns KSFT_SKIP on a kernel
 without the SVM root helper. The access translation unit is instrumented;
 the small raw-syscall and direct-table reader runtime is not. This isolates
 the plugin and kernel contract while libc bootstrap support is integrated.

@@ -9,6 +9,7 @@
 #include <linux/mm.h>
 #include <linux/mm_inline.h>
 #include <linux/utsname.h>
+#include <linux/svm.h>
 #include <linux/mman.h>
 #include <linux/reboot.h>
 #include <linux/prctl.h>
@@ -72,7 +73,7 @@
 #include <linux/kmsg_dump.h>
 /* Move somewhere else to avoid recompiling? */
 #include <generated/utsrelease.h>
-
+#include <linux/svm_mm.h>
 #include <linux/uaccess.h>
 #include <asm/io.h>
 #include <asm/unistd.h>
@@ -2547,10 +2548,41 @@ SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,
 		return error;
 
 	error = 0;
-#ifdef CONFIG_SVM_USER_HELPERS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 	if ((option & ~0xff) == PR_SVM_BASE)
 		return arch_svm_prctl(option, arg2, arg3, arg4, arg5);
 #endif
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	/* The vendor block is SVM-owned, including its reserved low bytes. */
+	if ((option & ~0xff) == PR_SVM_BASE) {
+		unsigned int op = option & 0xff;
+
+		if (!op || op > 0x0b)
+			return -EINVAL;
+		return svm_prctl(PR_SVM_BASE + op, arg2, arg3, arg4, arg5);
+	}
+	/* The validated exec note establishes svm_abi_era before user code.
+	 * Both the bridge and the n-state guard use this same mm predicate.
+	 */
+	if (option >= PR_SVM_COMPAT_GET_SVM_L1_TABLE &&
+	    option <= PR_SVM_COMPAT_GET_CYCLES &&
+	    current->mm && current->mm->svm_abi_era) {
+		atomic_long_inc(&svm_stats_prctl_compat_alias_hits);
+#ifdef CONFIG_SVM_PRCTL_COMPAT_ALIASES
+		/* Frozen userland bridge: removed at the v7.3 acceptance landing. */
+		pr_warn_once("SVM prctl compat alias: pid=%d comm=%s option=%d mapped_op=%#x\n",
+			     task_pid_nr(current), current->comm, option,
+			     (unsigned int)(PR_SVM_BASE + option - 64));
+		return svm_prctl(PR_SVM_BASE + option - 64,
+				 arg2, arg3, arg4, arg5);
+#else
+		pr_warn_ratelimited("SVM prctl compat alias rejected: pid=%d comm=%s option=%d\n",
+				    task_pid_nr(current), current->comm, option);
+		return -EINVAL;
+#endif
+	}
+#endif
+
 	switch (option) {
 	case PR_SET_PDEATHSIG:
 		if (!valid_signal(arg2)) {

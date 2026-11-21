@@ -436,6 +436,15 @@ config XILINX_SDFEC
 
 	  If unsure, say N.
 
+config SVM_FORK_VMA_FIXTURE
+	bool "SVM per-VMA fork semantics test fixture"
+	depends on SVM && !MMU && SVM_FIXTURE_CONTROLS
+	default n
+	help
+	  Build a test-only character device which exposes mappings carrying
+	  VM_DONTCOPY and VM_WIPEONFORK.  This permits non-vacuous userspace
+	  tests on targets where madvise is unavailable.
+
 config MISC_RTSX
 	tristate
 	default MISC_RTSX_PCI || MISC_RTSX_USB

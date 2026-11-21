@@ -30,7 +30,7 @@ typedef struct mm_context {
 	unsigned long   exec_fdpic_loadmap;
 	unsigned long   interp_fdpic_loadmap;
 #endif
-#ifdef CONFIG_UML_SVM_TABLE
+#ifdef CONFIG_SVM
 	struct uml_svm_table *svm_table;
 #endif
 #endif /* !CONFIG_MMU */

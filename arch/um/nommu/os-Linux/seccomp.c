@@ -133,7 +133,7 @@ int __init os_setup_seccomp(void)
 #else
 	unsigned long native_start = uml_reserved + 1;
 	unsigned long native_end = high_physmem;
-#ifdef CONFIG_UML_SVM_TABLE
+#ifdef CONFIG_SVM
 	/*
 	 * All UML tasks share the host VA space. Reserve this metadata range
 	 * before any per-mm root or leaf alias can be published there.
@@ -212,7 +212,7 @@ int __init os_setup_seccomp(void)
 		exit(1);
 	}
 
-#ifdef CONFIG_UML_SVM_TABLE
+#ifdef CONFIG_SVM
 	err = os_install_seccomp_ip_filter(UM_NOMMU_SVM_ALIAS_BASE,
 					   UM_NOMMU_SVM_ALIAS_BASE + SVM_PT_SPAN);
 	if (err) {

@@ -79,6 +79,7 @@
 #endif
 
 struct lib_info {
+	/* NoMMU load bases are PAs; these feed mm start_code/start_data. */
 	struct {
 		unsigned long start_code;		/* Start of text segment */
 		unsigned long start_data;		/* Start of data segment */

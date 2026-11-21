@@ -17,7 +17,7 @@ struct svm_fork_entry {
 	unsigned int kind;
 };
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 /* Caller holds mmap_lock for write and nommu_region_sem for read. */
 int svm_module_registry(struct mm_struct *mm, struct pr_svm_module_registry *request);
 int svm_got_register(struct mm_struct *mm, unsigned long start, unsigned long end,

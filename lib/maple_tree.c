@@ -5029,6 +5029,61 @@ set_flag:
 }
 EXPORT_SYMBOL_GPL(mas_preallocate);
 
+/**
+ * mas_preallocate_worst_case() - Preallocate the worst-case node count for a
+ * store whose exact shape is not known yet
+ * @mas: The maple state
+ * @gfp: The GFP_FLAGS to use for allocations.
+ *
+ * mas_preallocate() sizes its reservation from the store type computed on the
+ * tree as it is now.  That cannot serve a caller that performs two dependent
+ * stores inside one write section where it may not allocate (for example a
+ * seqcount write window with preemption disabled): the second store's exact
+ * size depends on the tree after the first store, which does not exist yet
+ * when the reservation must be taken.  (P-421: the SVM CoW rebind erases a
+ * VMA's old range and inserts its new range in one such window.)
+ *
+ * This reserves 3 * (height + 1) + 1 nodes, without walking the tree or
+ * computing a store type: the upper bound of mas_prealloc_calc() (1 + 3 *
+ * height) evaluated one level higher.  The reservation covers ANY single
+ * store on a tree whose height grew by at most one level since the
+ * reservation was taken.
+ *
+ * Why one level more: the first of the two stores can itself grow the tree.
+ * Even a NULL store over one existing entry can: erasing the last slot of a
+ * full leaf whose neighbouring entries are non-NULL and whose right sibling
+ * is full is a spanning store that splits the leaf three ways, and when every
+ * ancestor is full a new root is added.  One store grows the tree by at most
+ * one level, so a caller whose first store is a single store meets the
+ * condition above.
+ *
+ * Consume the reservation with mas_store(): while MA_STATE_PREALLOC is set it
+ * walks the tree as it is at store time, takes every node it needs from the
+ * reservation and never allocates.  mas_store_prealloc() must not be used
+ * here: it replays a walk and a store type computed by mas_preallocate().
+ * Release the unused remainder with mas_destroy().
+ *
+ * Return: 0 on success, -ENOMEM if memory could not be allocated.
+ */
+int mas_preallocate_worst_case(struct ma_state *mas, gfp_t gfp)
+{
+	mas->node_request = (mas_mt_height(mas) + 1) * 3 + 1;
+	mas->mas_flags &= ~MA_STATE_PREALLOC;
+	mas_alloc_nodes(mas, gfp);
+	if (mas_is_err(mas)) {
+		int ret = xa_err(mas->node);
+
+		mas->node_request = 0;
+		mas_destroy(mas);
+		mas_reset(mas);
+		return ret;
+	}
+
+	mas->mas_flags |= MA_STATE_PREALLOC;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mas_preallocate_worst_case);
+
 /*
  * mas_destroy() - destroy a maple state.
  * @mas: The maple state

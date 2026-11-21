@@ -50,6 +50,9 @@
 #include <linux/memfd.h>
 
 #include <linux/uaccess.h>
+#include <linux/svm_pin.h>
+#include <linux/svm_stack.h>
+
 #include <asm/cacheflush.h>
 #include <asm/tlb.h>
 #include <asm/mmu_context.h>
@@ -428,6 +431,17 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 	if (!mlock_future_ok(mm, vma_flags_test(&vma_flags, VMA_LOCKED_BIT), len))
 		return -EAGAIN;
 
+#ifdef CONFIG_SVM
+	/*
+	 * A stack segment is private, anonymous and of fixed size, and not
+	 * executable: only VA == PA memory is.
+	 */
+	if ((flags & MAP_STACK_SEGMENT) &&
+	    (file || (flags & MAP_TYPE) != MAP_PRIVATE ||
+	     (flags & MAP_GROWSDOWN) || (prot & PROT_EXEC)))
+		return -EINVAL;
+#endif
+
 	if (file) {
 		struct inode *inode = file_inode(file);
 		unsigned long flags_mask;
@@ -550,6 +564,23 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 			 * Set pgoff according to addr for the anon rmap.
 			 */
 			pgoff = addr >> PAGE_SHIFT;
+#ifdef CONFIG_SVM
+			/*
+			 * A stack segment is used through its physical
+			 * address, so it is one contiguous block that fork
+			 * copies whole and that is never copied on write: a
+			 * mapping with its own vm_ops, not anonymous memory.
+			 * Plain MAP_STACK stays the upstream hint.  No
+			 * VM_MAYEXEC: mprotect(PROT_EXEC) fails too.
+			 */
+			if (flags & MAP_STACK_SEGMENT) {
+				vma_flags_set(&vma_flags, VMA_SVM_STACK_BIT,
+					      VMA_SHARED_BIT, VMA_MAYSHARE_BIT,
+					      VMA_DONTEXPAND_BIT);
+				vma_flags_clear(&vma_flags, VMA_MAYEXEC_BIT);
+				pgoff = 0;
+			}
+#endif
 			break;
 		default:
 			return -EINVAL;
@@ -571,6 +602,14 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 	}
 
 	addr = mmap_region(file, addr, len, vma_flags, pgoff, uf);
+#ifdef CONFIG_ARCH_SVM_STACK_PREFAULT
+	if ((flags & MAP_STACK_SEGMENT) && !IS_ERR_VALUE(addr)) {
+		int err = svm_stack_mmap_prefault(mm, addr, uf);
+
+		if (err)
+			return err;
+	}
+#endif
 	if (!IS_ERR_VALUE(addr) &&
 	    (vma_flags_test(&vma_flags, VMA_LOCKED_BIT) ||
 	     (flags & (MAP_POPULATE | MAP_NONBLOCK)) == MAP_POPULATE))
@@ -1812,6 +1851,14 @@ __latent_entropy int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
 	}
 	/* a new mm has just been created */
 	retval = arch_dup_mmap(oldmm, mm);
+#ifdef CONFIG_SVM
+	/* The child's stack blocks get their PTEs, as at mmap. */
+	if (!retval)
+		retval = svm_stack_dup_mmap(mm);
+	/* Pinned pages were copied to the child: pin the copies there too. */
+	if (!retval)
+		retval = svm_pin_dup_mmap(mm, oldmm);
+#endif
 loop_out:
 	vma_iter_free(&vmi);
 	if (!retval) {

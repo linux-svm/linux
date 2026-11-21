@@ -26,7 +26,7 @@
 
 #define FLAGS_SIZE_MASK		0x0003
 
-#if defined(CONFIG_MMU) || defined(CONFIG_SVM_USER_MAPPINGS)
+#if defined(CONFIG_MMU) || defined(CONFIG_SVM)
 # define FLAGS_SHARED		0x0010
 #else
 /*
@@ -42,7 +42,7 @@
 #define FLAGS_ROBUST_UNLOCK	0x0400
 #define FLAGS_ROBUST_LIST32	0x0800
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 bool futex_svm_mm(struct mm_struct *mm);
 int futex_svm_resolve_key(struct mm_struct *mm, unsigned long address,
 			  unsigned int size, bool write,

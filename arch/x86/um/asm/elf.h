@@ -8,7 +8,7 @@
 #include <asm/user.h>
 #include <skas.h>
 
-#ifdef CONFIG_UML_SVM_TABLE
+#ifdef CONFIG_SVM
 /* Synthetic 48-byte TCB used by the libc-free UML selftest runtime. */
 #define UML_SVM_TCB_SIZE_TEST_RUNTIME	48
 #define UML_SVM_TCB_SIZE_MUSL_126	208

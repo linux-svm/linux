@@ -79,36 +79,12 @@ config ARM_MPU_PMSAV8_ONLY
 
 	  If unsure, say N.
 
-config ARM_SVM_TABLE
-	bool "ARM SVM contiguous page-table arena"
-	depends on ARM_MPU && CPU_V7M && SVM
-	select SVM_PAGETABLE
-	select SVM_USER_MAPPINGS
-	select SVM_USER_HELPERS
+config ARM_MPU_TRANSPARENT_EXPAND
+	def_bool ARM_MPU && CPU_V7M && SVM_HARDWARE_PROTECTION
 	help
-	  Supply the common SVM page table with pages from an ARM-owned
-	  physically contiguous arena, reserving a prefix page for the
-	  ARM runtime metadata. Attach the table to the owning mm for common
-	  VMA operations, protected MPU banks, translated usercopy and root/TLS
-	  helpers. Fork and demand-refill require further runtime integration.
-
-config SVM_DEBUG_SELFTEST
-	bool "SVM developer DWT self-test control"
-	depends on ARM_SVM_TABLE && DEBUG_KERNEL
-	default n
-	help
-	  Permit the donor PR_SVM_CYCLES_SELFTEST_GAP action to exercise the
-	  DWT missed-wrap detector. This changes global measurement state.
-	  Missing DT-authorized DWT hardware still returns ENODEV.
-	  Production and normal measurement kernels should leave this disabled.
-
-config ARM_SVM_TABLE_KUNIT_TEST
-	bool "Test ARM SVM table arena allocation"
-	depends on ARM_SVM_TABLE && KUNIT
-	default KUNIT_ALL_TESTS
-	help
-	  Test the contiguous table layout, independent arena ownership and
-	  bounded leaf allocation using the common SVM mapping operations,
-	  root/TLS helper validation and translated usercopy boundaries.
-	  These tests do not exercise user-mode MPU permissions.
-	  No runtime table root is published to a user task by the tests.
+	  The per-process PMSAv8 MPU (arch/arm/mm/pmsa-v8-user.c,
+	  pmsa-v8-fault.c): each process gets the physical ranges its user
+	  adds, kept as regions, and MemManage faults switch which regions
+	  the MPU holds.  It knows nothing of SVM; its user today is
+	  SVM_HARDWARE_PROTECTION (pmsa-v8-svm.c), which adds what the user
+	  page tables allow.

@@ -123,6 +123,20 @@ extern int mmap_rnd_compat_bits __read_mostly;
  * s390 does this to prevent multiplexing of hardware bits
  * related to the physical page in case of virtualization.
  */
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+/*
+ * Lazy PA Translation (the MPU traps a stale PA, the kernel maps it to the
+ * new one) needs that map to be one to one.  The zero page and KSM break it:
+ * one old PA, a new PA per user address.  A program that relies on Lazy PA
+ * gets neither (the human, 2026-11-14; design note §13).
+ */
+static inline bool svm_mm_lazy_pa(const struct mm_struct *mm)
+{
+	return !mm->svm_pessimistic_xlat;
+}
+#define mm_forbids_zeropage(mm)	svm_mm_lazy_pa(mm)
+#endif
+
 #ifndef mm_forbids_zeropage
 #define mm_forbids_zeropage(X)	(0)
 #endif
@@ -440,6 +454,11 @@ enum {
 #define VM_HUGETLB	INIT_VM_FLAG(HUGETLB)
 #define VM_SYNC		INIT_VM_FLAG(SYNC)
 #define VM_ARCH_1	INIT_VM_FLAG(ARCH_1)
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+/* A stack: backed by one physically contiguous block (mm/svm/svm-stack.c). */
+#define VMA_SVM_STACK_BIT	VMA_ARCH_1_BIT
+#define VM_SVM_STACK	VM_ARCH_1
+#endif
 #define VM_WIPEONFORK	INIT_VM_FLAG(WIPEONFORK)
 #define VM_DONTDUMP	INIT_VM_FLAG(DONTDUMP)
 #ifdef CONFIG_MEM_SOFT_DIRTY
@@ -3553,6 +3572,9 @@ long get_user_pages(unsigned long start, unsigned long nr_pages,
 		    unsigned int gup_flags, struct page **pages);
 long pin_user_pages(unsigned long start, unsigned long nr_pages,
 		    unsigned int gup_flags, struct page **pages);
+long pin_user_pages_mm(struct mm_struct *mm, unsigned long start,
+		       unsigned long nr_pages, unsigned int gup_flags,
+		       struct page **pages);
 long get_user_pages_unlocked(unsigned long start, unsigned long nr_pages,
 		    struct page **pages, unsigned int gup_flags);
 long pin_user_pages_unlocked(unsigned long start, unsigned long nr_pages,

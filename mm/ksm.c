@@ -3066,6 +3066,11 @@ int __ksm_enter(struct mm_struct *mm)
 	struct mm_slot *slot;
 	int needs_wakeup;
 
+#ifdef CONFIG_SVM
+	/* A merge would give one old PA a new PA per user address. */
+	if (svm_mm_lazy_pa(mm))
+		return -EINVAL;
+#endif
 	mm_slot = mm_slot_alloc(mm_slot_cache);
 	if (!mm_slot)
 		return -ENOMEM;

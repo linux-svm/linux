@@ -56,6 +56,7 @@
 
 #define PMSAv8_AP_PL1RW_PL0NA	(0 << 1)
 #define PMSAv8_AP_PL1RW_PL0RW	(1 << 1)
+#define PMSAv8_AP_PL1RO_PL0NA	(2 << 1)
 #define PMSAv8_AP_PL1RO_PL0RO	(3 << 1)
 
 #ifdef CONFIG_SMP
@@ -115,42 +116,78 @@ struct mpu_rgn_info {
 };
 extern struct mpu_rgn_info mpu_rgn_info;
 
+/* MPU PMSAv8向けの実装 */
+struct pmsav8_region_reg {
+	/* User-region PAs packed with MPU attribute bits; mask before use. */
+	u32 rbar;
+	u32 rlar;
+};
+
+struct pmsav8_hw_table {
+	struct pmsav8_region_reg regs[MPU_MAX_REGIONS];
+};
+
+#ifdef CONFIG_ARM_MPU_TRANSPARENT_EXPAND
+#include <linux/rbtree_types.h>
+#include <linux/types.h>
+/*
+ * One region of the per-process MPU: a physically contiguous range that the
+ * mm lets user code access with one set of rights.
+ */
+struct pmsav8_region {
+	struct rb_node rb_node;		/* mm->context.pmsav8_region_tree, by start */
+	struct list_head lru_node;	/* mm->context.pmsav8_region_lru */
+	struct pmsav8_region_reg reg;
+};
+#endif
+
+#include <linux/linkage.h>
+
+struct mm_struct;
+struct pt_regs;
+struct svm_pending_op;
+
 #ifdef CONFIG_ARM_MPU
 extern void __init pmsav7_adjust_lowmem_bounds(void);
 extern void __init pmsav8_adjust_lowmem_bounds(void);
 
 extern void __init pmsav7_setup(void);
 extern void __init pmsav8_setup(void);
-#ifdef CONFIG_ARM_SVM_TABLE
-struct pt_regs;
-struct mm_struct;
-/* Canonical candidates only: no physical permission survives a VMA change. */
-struct pmsav8_svm_cache {
-	unsigned long va[MPU_MAX_REGIONS];
-	unsigned int used;
-};
+void pmsav8_switch_to(struct pmsav8_hw_table *region_table);
+#ifdef CONFIG_ARM_MPU_TRANSPARENT_EXPAND
+void pmsav8_switch_to_kernel(void);
+void pmsav8_switch_to_user(struct mm_struct *mm);
+/*
+ * Set by pmsav8_switch_to_user(), cleared by
+ * pmsav8_switch_to_kernel(); also read and written from assembly
+ * (entry-v7m.S) via `ldr rN, =pmsav8_user_installed'.  UP only -- see
+ * the definition in arch/arm/mm/pmsa-v8.c for the SMP and ordering caveats.
+ */
+extern unsigned int pmsav8_user_installed;
+/* The MemManage handler, called from __mpu_fault_entry (entry-v7m.S). */
+asmlinkage void pmsav8_fault_handler(struct pt_regs *regs, u32 exc_ret);
+/*
+ * Return-to-user work for an MPU fault the handler could not resolve
+ * without sleeping (arch/arm/mm/pmsa-v8-resume.c).  Called by
+ * svm_resume_work() with the kind it took from @op; returns false for a
+ * kind that is not the MPU's.
+ */
+bool pmsav8_svm_resume_work(struct svm_pending_op *op, unsigned int kind);
 
-bool pmsav8_svm_bank_contains(const struct mpu_rgn_info *bank, unsigned long address);
-int pmsav8_svm_build_user(struct mm_struct *mm, const struct pt_regs *regs,
-			  const struct pmsav8_svm_cache *cache, unsigned int limit,
-			  struct mpu_rgn_info *bank);
-int pmsav8_svm_refill_user(struct mm_struct *mm, struct pmsav8_svm_cache *cache,
-			   unsigned long address, bool execute);
-extern unsigned int pmsav8_svm_user_committed;
-int pmsav8_svm_add_user_region(struct mpu_rgn_info *bank, unsigned int limit,
-			       unsigned long start, unsigned long end,
-			       unsigned long vm_flags);
-void pmsav8_svm_prepare_user(void);
-void pmsav8_svm_switch_to_user(void);
-void pmsav8_svm_switch_to_kernel(void);
-void __noreturn pmsav8_svm_bad_frame(u32 status, unsigned long exc_return);
-void pmsav8_svm_fault(struct pt_regs *regs, unsigned long exc_return);
+/* RBAR[2:1]: access permissions */
+#define PMSAv8_AP_MASK	(0x3UL << 1)
+#else
+static inline void pmsav8_switch_to_kernel(void) {};
+static inline void pmsav8_switch_to_user(struct mm_struct *mm) {};
 #endif
 #else
 static inline void pmsav7_adjust_lowmem_bounds(void) {};
 static inline void pmsav8_adjust_lowmem_bounds(void) {};
 static inline void pmsav7_setup(void) {};
 static inline void pmsav8_setup(void) {};
+static inline void pmsav8_switch_to(struct pmsav8_hw_table *region_table) {};
+static inline void pmsav8_switch_to_kernel(void) {};
+static inline void pmsav8_switch_to_user(struct mm_struct *mm) {};
 #endif
 
 #endif /* __ASSEMBLY__ */

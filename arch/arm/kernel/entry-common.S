@@ -16,10 +16,16 @@
 
 	.equ	NR_syscalls, __NR_syscalls
 
-	.macro svm_mpu_prepare_return
-#ifdef CONFIG_ARM_SVM_TABLE
+	/*
+	 * Install the user MPU table of tsk->active_mm: the last call before
+	 * restore_user_regs at both return sites, after everything that needs
+	 * the kernel's table.  Preserves r0-r3, ip and lr.
+	 */
+	.macro	svm_mpu_ret_to_user
+#ifdef CONFIG_ARM_MPU_TRANSPARENT_EXPAND
 	stmdb	sp!, {r0-r3, ip, lr}
-	bl	pmsav8_svm_prepare_user
+	ldr	r0, [tsk, #TSK_ACTIVE_MM]
+	bl	pmsav8_switch_to_user
 	ldmia	sp!, {r0-r3, ip, lr}
 #endif
 	.endm
@@ -50,11 +56,11 @@ __ret_fast_syscall:
  UNWIND(.fnstart	)
  UNWIND(.cantunwind	)
 	disable_irq_notrace			@ disable interrupts
-	svm_mpu_prepare_return
 	ldr	r1, [tsk, #TI_FLAGS]		@ re-check for syscall tracing
 	movs	r1, r1, lsl #16
 	bne	fast_work_pending
 
+	svm_mpu_ret_to_user
 	restore_user_regs fast = 1, offset = S_OFF
  UNWIND(.fnend		)
 ENDPROC(ret_fast_syscall)
@@ -81,7 +87,6 @@ __ret_fast_syscall:
 	bl	do_rseq_syscall
 #endif
 	disable_irq_notrace			@ disable interrupts
-	svm_mpu_prepare_return
 	ldr	r1, [tsk, #TI_FLAGS]		@ re-check for syscall tracing
 	movs	r1, r1, lsl #16
 	beq	no_work_pending
@@ -98,11 +103,7 @@ slow_work_pending:
 	mov	r2, why				@ 'syscall'
 	bl	do_work_pending
 	cmp	r0, #0
-#ifdef CONFIG_ARM_SVM_TABLE
-	beq	ret_to_user_from_irq
-#else
 	beq	no_work_pending
-#endif
 	movlt	scno, #(__NR_restart_syscall - __NR_SYSCALL_BASE)
 	str	scno, [tsk, #TI_ABI_SYSCALL]	@ make sure tracers see update
 	ldmia	sp, {r0 - r6}			@ have to reload r0 - r6
@@ -125,7 +126,6 @@ ret_slow_syscall:
 #endif
 	disable_irq_notrace			@ disable interrupts
 ENTRY(ret_to_user_from_irq)
-	svm_mpu_prepare_return
 	ldr	r1, [tsk, #TI_FLAGS]
 	movs	r1, r1, lsl #16
 	bne	slow_work_pending
@@ -137,6 +137,7 @@ no_work_pending:
 #ifdef CONFIG_KSTACK_ERASE
 	bl	stackleak_erase_on_task_stack
 #endif
+	svm_mpu_ret_to_user
 	restore_user_regs fast = 0, offset = 0
 ENDPROC(ret_to_user_from_irq)
 ENDPROC(ret_to_user)
@@ -186,10 +187,10 @@ ENDPROC(vector_bhb_bpiall_swi)
 ENTRY(vector_swi)
 #ifdef CONFIG_CPU_V7M
 	v7m_exception_entry
-#ifdef CONFIG_ARM_SVM_TABLE
-	push	{r0-r3, ip, lr}
-	bl	pmsav8_svm_switch_to_kernel
-	pop	{r0-r3, ip, lr}
+#ifdef CONFIG_ARM_MPU_TRANSPARENT_EXPAND
+	stmdb   sp!, {r0-r3, ip, lr}
+	bl	pmsav8_switch_to_kernel
+	ldmia	sp!, {r0-r3, ip, lr}
 #endif
 #else
 	sub	sp, sp, #PT_REGS_SIZE

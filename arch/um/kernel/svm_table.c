@@ -31,7 +31,7 @@ struct uml_svm_table {
 	unsigned long *pages[SVM_PT_LEVEL_ENTRIES + 1];
 };
 
-/* CONFIG_UML_SVM_TABLE is single CPU, and user code runs in this host mm. */
+/* CONFIG_SVM is single CPU, and user code runs in this host mm. */
 static struct mm_struct *uml_svm_active_mm;
 static unsigned int uml_svm_active_slots;
 static unsigned long uml_svm_active_generation;

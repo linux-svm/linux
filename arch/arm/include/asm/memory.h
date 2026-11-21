@@ -40,7 +40,13 @@
  * TASK_SIZE - the maximum size of a user space task.
  * TASK_UNMAPPED_BASE - the lower boundary of the mmap VM area
  */
-#ifndef CONFIG_KASAN
+#if defined(CONFIG_SVM)
+/*
+ * SVM maps read-only segments at VA == PA in RAM (mm/svm/svm-identity.c),
+ * so user VAs reach the end of RAM; everything else is placed below it.
+ */
+#define TASK_SIZE		(UL(CONFIG_DRAM_BASE) + UL(CONFIG_DRAM_SIZE))
+#elif !defined(CONFIG_KASAN)
 #define TASK_SIZE		(UL(CONFIG_PAGE_OFFSET) - UL(SZ_16M))
 #else
 #define TASK_SIZE		(KASAN_SHADOW_START)
@@ -56,7 +62,10 @@
  * The module space lives between the addresses given by TASK_SIZE
  * and PAGE_OFFSET - it must be within 32MB of the kernel text.
  */
-#ifndef CONFIG_THUMB2_KERNEL
+#if defined(CONFIG_SVM)
+/* No module window above user space: the kernel has no page tables. */
+#define MODULES_VADDR		TASK_SIZE
+#elif !defined(CONFIG_THUMB2_KERNEL)
 #define MODULES_VADDR		(PAGE_OFFSET - SZ_16M)
 #else
 /* smaller range for Thumb-2 symbols relocation (2^24)*/
@@ -70,7 +79,9 @@
 /*
  * The highmem pkmap virtual space shares the end of the module area.
  */
-#ifdef CONFIG_HIGHMEM
+#if defined(CONFIG_SVM)
+#define MODULES_END		MODULES_VADDR
+#elif defined(CONFIG_HIGHMEM)
 #define MODULES_END		(PAGE_OFFSET - PMD_SIZE)
 #else
 #define MODULES_END		(PAGE_OFFSET)

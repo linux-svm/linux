@@ -49,7 +49,7 @@
 #include <linux/wait_bit.h>
 #include <linux/svm_mmap.h>
 #include <linux/svm_share.h>
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 #include <linux/svm_pagetable.h>
 #include <linux/svm_pin.h>
 #endif
@@ -57,6 +57,7 @@
 #include <vdso/futex.h>
 
 #include <asm/runtime-const.h>
+#include <linux/svm.h>
 
 #include "futex.h"
 #include "../locking/rtmutex_common.h"
@@ -490,7 +491,7 @@ static u64 get_inode_sequence_number(struct inode *inode)
 	return get_object_id(&inode->i_sequence);
 }
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 bool futex_svm_mm(struct mm_struct *mm)
 {
 	return mm && svm_mmap_enabled(mm);
@@ -618,6 +619,38 @@ int get_futex_key(u32 __user *uaddr, unsigned int flags, union futex_key *key,
 	size = futex_size(flags);
 	if (flags & FLAGS_NUMA)
 		size *= 2;
+
+	/*
+	 * H-49 storage form / P-101 DORMANT GATE (M3 Track-B leg 2).
+	 *
+	 * The private-futex key below is built from @address, so @address IS
+	 * the key.  An early VA->PA translation used to stand here, which made
+	 * the key PA-derived and thereby broke the futex identity across a CoW
+	 * break: the break MOVES the backing, so a waiter that queued before
+	 * the break holds a key naming the old PA while a waker arriving after
+	 * it derives a key naming the new one.  The keys mismatch, the waker
+	 * finds an empty hash bucket, and the wakeup is silently LOST -- P-101.
+	 * The VA is stable across a break by construction, so keying on the
+	 * user address as given is what makes the two sides agree.
+	 *
+	 * The deleted comment argued the translation was safe because SVM v1's
+	 * PA->VA mapping is 1:1, which addresses ALIASING (two names for one
+	 * futex) but not STALENESS (one name for two different storages over
+	 * time), and staleness is the failure mode a relocating CoW break
+	 * produces.
+	 *
+	 * THIS IS A DORMANT GATE, NOT A LIVE FIX, and it is deliberately landed
+	 * before the code can ever run.  CONFIG_FUTEX is unset in every
+	 * defconfig in this tree and kernel/Makefile builds this directory only
+	 * under obj-$(CONFIG_FUTEX), so nothing here is compiled today -- the
+	 * witness for this change is that build-level fact, not a runtime leg,
+	 * and no runtime leg is constructible until CONFIG_FUTEX=y appears.
+	 * The P-55-style discipline is to fix it now so that whoever first
+	 * enables futexes does not also have to rediscover this.
+	 *
+	 * If shared futexes are ever enabled, the fshared path below keys on
+	 * the inode/offset tuple instead and is unaffected either way.
+	 */
 
 	/*
 	 * The futex address must be "naturally" aligned.
@@ -854,7 +887,7 @@ out:
 	return err;
 }
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 /* Called after bucket locks are dropped; backing preparation may sleep. */
 static int futex_svm_prepare_write(struct mm_struct *mm, unsigned long address)
 {
@@ -902,7 +935,7 @@ int fault_in_user_writeable(u32 __user *uaddr)
 	struct mm_struct *mm = current->mm;
 	int ret;
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 	if (futex_svm_mm(mm))
 		return futex_svm_prepare_write(mm, (unsigned long)uaddr);
 #endif

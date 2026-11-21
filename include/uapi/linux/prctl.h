@@ -417,4 +417,6 @@ struct prctl_mm_map {
 # define PR_CFI_DISABLE		_BITUL(1)
 # define PR_CFI_LOCK		_BITUL(2)
 
+#include <linux/svm_prctl.h>
+
 #endif /* _LINUX_PRCTL_H */

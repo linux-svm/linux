@@ -15,7 +15,7 @@ bool sas_user_ip(unsigned long ip)
 {
 	if (ip > uml_reserved && ip < high_physmem)
 		return true;
-#ifdef CONFIG_UML_SVM_TABLE
+#ifdef CONFIG_SVM
 	if (ip >= UM_NOMMU_SVM_ALIAS_BASE &&
 	    ip - UM_NOMMU_SVM_ALIAS_BASE < SVM_PT_SPAN)
 		return true;

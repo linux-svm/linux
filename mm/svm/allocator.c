@@ -383,7 +383,7 @@ void *svm_allocator_alloc_order(struct svm_allocator *allocator,
 				       SVM_ALLOCATION_ORDER);
 }
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 struct svm_source_mapping {
 	unsigned long pa;
 	unsigned long va;
@@ -526,7 +526,7 @@ int svm_allocator_snapshot(struct mm_struct *parent,
 			   const struct svm_source_span *extra, unsigned int nr_extra,
 			   struct svm_allocator **out)
 {
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 	struct svm_allocator *allocator, *source;
 	struct svm_history *view, *draft;
 	struct svm_reloc *parent_map;

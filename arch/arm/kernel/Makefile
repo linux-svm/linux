@@ -39,7 +39,7 @@ else
 obj-y		+= entry-armv.o
 endif
 
-obj-$(CONFIG_MMU)		+= bugs.o
+obj-$(CONFIG_ARM_HW_MMU)	+= bugs.o
 obj-$(CONFIG_OF)		+= cacheinfo.o
 obj-$(CONFIG_CPU_IDLE)		+= cpuidle.o
 obj-$(CONFIG_ISA_DMA_API)	+= dma.o
@@ -74,6 +74,7 @@ obj-$(CONFIG_CRASH_DUMP)	+= crash_dump.o
 obj-$(CONFIG_SWP_EMULATE)	+= swp_emulate.o
 obj-$(CONFIG_ARM_SVM_TABLE)	+= svm-fork.o svm-fork-frame.o svm-fork-signal.o svm-sigframe.o svm_cycles.o
 obj-$(CONFIG_HAVE_HW_BREAKPOINT)	+= hw_breakpoint.o
+obj-$(CONFIG_SVM)		+= svm_cycles.o svm-fork-arm.o
 
 obj-$(CONFIG_CPU_XSCALE)	+= xscale-cp0.o
 obj-$(CONFIG_CPU_XSC3)		+= xscale-cp0.o

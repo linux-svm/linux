@@ -92,7 +92,7 @@ EXPORT_SYMBOL(memchr);
 EXPORT_SYMBOL(mmioset);
 EXPORT_SYMBOL(mmiocpy);
 
-#ifdef CONFIG_MMU
+#ifdef CONFIG_ARM_HW_MMU
 EXPORT_SYMBOL(copy_page);
 
 EXPORT_SYMBOL(arm_copy_from_user);

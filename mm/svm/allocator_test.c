@@ -386,7 +386,7 @@ static void svm_allocator_validation_test(struct kunit *test)
 						    &context->slots[0].address), -ENOENT);
 }
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 #define SVM_SNAPSHOT_BASE 0xc0000000UL
 
 static void *svm_snapshot_test_page(void *context, unsigned long *user)
@@ -751,7 +751,7 @@ static struct kunit_case svm_allocator_test_cases[] = {
 	KUNIT_CASE(svm_allocator_provider_failure_test),
 	KUNIT_CASE(svm_allocator_history_view_test),
 	KUNIT_CASE(svm_allocator_validation_test),
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 	KUNIT_CASE(svm_allocator_snapshot_test),
 	KUNIT_CASE(svm_allocator_snapshot_retire_independent_test),
 	KUNIT_CASE(svm_allocator_snapshot_ambiguity_test),

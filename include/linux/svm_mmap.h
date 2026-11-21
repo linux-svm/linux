@@ -33,7 +33,7 @@ struct svm_fork_plan {
 	unsigned int count;
 };
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 /* Ensure exclusive private backing; caller holds mmap_lock, read or write. */
 int nommu_svm_prepare_write(struct vm_area_struct *vma, bool nowait);
 bool svm_mmap_enabled(struct mm_struct *mm);

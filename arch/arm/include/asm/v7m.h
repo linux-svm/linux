@@ -30,8 +30,6 @@
 #define V7M_SCB_CCR_IC				(1 << 17)
 #define V7M_SCB_CCR_BP				(1 << 18)
 
-#define V7M_SCB_SHPR1			0x18
-
 #define V7M_SCB_SHPR2			0x1c
 #define V7M_SCB_SHPR3			0x20
 
@@ -39,6 +37,20 @@
 #define V7M_SCB_SHCSR_USGFAULTENA		(1 << 18)
 #define V7M_SCB_SHCSR_BUSFAULTENA		(1 << 17)
 #define V7M_SCB_SHCSR_MEMFAULTENA		(1 << 16)
+
+#define V7M_SCB_CPACR			0x88
+#define V7M_SCB_CPACR_FP			(0xf << 20)	/* CP10, CP11 */
+
+#define V7M_SCB_FPCCR			0x234
+#define V7M_SCB_FPCCR_ASPEN			(1U << 31)
+#define V7M_SCB_FPCCR_LSPEN			(1 << 30)
+#define V7M_SCB_FPCCR_LSPACT			(1 << 0)
+
+#define V7M_SCB_FPDSCR			0x23c
+#define V7M_SCB_MVFR0			0x240
+#define V7M_SCB_MVFR0_SP			0x000000f0
+#define V7M_SCB_MVFR1			0x244
+#define V7M_SCB_MVFR1_MVE			0x00000f00
 
 #define V7M_SCB_MMFSR			0x28
 #define V7M_SCB_MMFAR			0x34
@@ -140,13 +152,17 @@
 /*
  * When branching to an address that has bits [31:28] == 0xf an exception return
  * occurs. Bits [27:5] are reserved (SBOP). If the processor implements the FP
- * extension Bit [4] defines if the exception frame has space allocated for FP
- * state information, SBOP otherwise. Bit [3] defines the mode that is returned
- * to (0 -> handler mode; 1 -> thread mode). Bit [2] defines which sp is used
+ * extension Bit [4] (FType) defines if the exception frame has space allocated
+ * for FP state information (0 -> extended), SBOP otherwise. Bit [3] defines
+ * the mode that is returned to (0 -> handler mode; 1 -> thread mode). Bit [2] defines which sp is used
  * (0 -> msp; 1 -> psp). Bits [1:0] are fixed to 0b01.
  */
 #define EXC_RET_STACK_MASK			0x00000004
+#define EXC_RET_FTYPE_MASK			0x00000010
 #define EXC_RET_THREADMODE_PROCESSSTACK		(3 << 2)
+
+/* S0-S15, FPSCR and VPR or a reserved word, above the basic frame. */
+#define V7M_FP_FRAME_SIZE			0x48
 
 /* Cache related definitions */
 
@@ -195,6 +211,8 @@ enum reboot_mode;
 struct pt_regs;
 
 void armv7m_restart(enum reboot_mode mode, const char *cmd);
+bool fpmve_handle_nocp(void);
+void fpmve_restore_current(void);
 
 /*
  * P-232.  Both are called from assembly only (arch/arm/kernel/entry-v7m.S),

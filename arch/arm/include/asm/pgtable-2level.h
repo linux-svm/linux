@@ -67,6 +67,29 @@
  * until either the TLB entry is evicted under pressure, or a context
  * switch which changes the user space mapping occurs.
  */
+#ifdef CONFIG_SVM
+/*
+ * SVM: no hardware walks the table, so the hardware half above is dropped
+ * and the layout is 10/10/12, as i386 without PAE: a PTE page holds 1024
+ * Linux PTEs (4 MiB), and a pgd entry is one word.  The kernel maps nothing
+ * through page tables, so the pgd covers user space only, [0, TASK_SIZE).
+ */
+#define PTRS_PER_PTE		1024
+#define PTRS_PER_PMD		1
+#define PTRS_PER_PGD		((TASK_SIZE + PGDIR_SIZE - 1) / PGDIR_SIZE)
+
+#define PTE_HWTABLE_PTRS	0
+#define PTE_HWTABLE_OFF		0
+#define PTE_HWTABLE_SIZE	(PTRS_PER_PTE * sizeof(u32))
+
+#define MAX_POSSIBLE_PHYSMEM_BITS	32
+
+#define PMD_SHIFT		22
+#define PGDIR_SHIFT		22
+
+/* No mask: PTRS_PER_PGD need not be a power of two; walks stay < TASK_SIZE. */
+#define pgd_index(addr)		((addr) >> PGDIR_SHIFT)
+#else
 #define PTRS_PER_PTE		512
 #define PTRS_PER_PMD		1
 #define PTRS_PER_PGD		2048
@@ -83,6 +106,8 @@
  */
 #define PMD_SHIFT		21
 #define PGDIR_SHIFT		21
+
+#endif
 
 #define PMD_SIZE		(1UL << PMD_SHIFT)
 #define PMD_MASK		(~(PMD_SIZE-1))
@@ -210,6 +235,10 @@ static inline pmd_t *pmd_offset(pud_t *pud, unsigned long addr)
 #define pmd_bad(pmd)		pmd_leaf(pmd)
 #define pmd_present(pmd)	(pmd_val(pmd))
 
+#ifdef CONFIG_SVM
+#define copy_pmd(pmdpd,pmdps)	((pmdpd)[0] = (pmdps)[0])
+#define pmd_clear(pmdp)		(*(pmdp) = __pmd(0))
+#else
 #define copy_pmd(pmdpd,pmdps)		\
 	do {				\
 		pmdpd[0] = pmdps[0];	\
@@ -223,6 +252,7 @@ static inline pmd_t *pmd_offset(pud_t *pud, unsigned long addr)
 		pmdp[1] = __pmd(0);	\
 		clean_pmd_entry(pmdp);	\
 	} while (0)
+#endif
 
 /* we don't need complex calculations here as the pmd is folded into the pgd */
 #define pmd_addr_end(addr,end) (end)

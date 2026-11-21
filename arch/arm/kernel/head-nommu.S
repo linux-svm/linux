@@ -187,7 +187,7 @@ M_CLASS(streq	r3, [r12, #PMSAv8_MAIR1])
 #elif defined (CONFIG_CPU_V7M)
 #ifdef CONFIG_ARM_MPU
 	ldreq	r3, [r12, MPU_CTRL]
-	biceq	r3, #MPU_CTRL_PRIVDEFENA
+	orreq	r3, #MPU_CTRL_PRIVDEFENA
 	orreq	r3, #MPU_CTRL_ENABLE
 	streq	r3, [r12, MPU_CTRL]
 	isb

@@ -21,7 +21,7 @@ void svm_share_test_lock_hook(struct mm_struct *mm,
 			      enum svm_share_test_lock_op op, bool acquired);
 #endif
 
-#ifdef CONFIG_SVM_USER_MAPPINGS
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 /* Request owns mmap write locking; source is current backing/canonical only. */
 int svm_share_request(struct mm_struct *mm, unsigned long start,
 		      unsigned long end, unsigned long arg4, unsigned long arg5);

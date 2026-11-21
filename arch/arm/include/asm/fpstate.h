@@ -29,13 +29,19 @@ struct vfp_hard_struct {
 #if __LINUX_ARM_ARCH__ < 6
 	__u32 fpmx_state;
 #endif
+#ifndef CONFIG_CPU_V7M
 	__u32 fpexc;
+#endif
 	__u32 fpscr;
+#ifdef CONFIG_CPU_V7M
+	__u32 vpr;	/* MVE only */
+#else
 	/*
 	 * VFP implementation specific state
 	 */
 	__u32 fpinst;
 	__u32 fpinst2;
+#endif
 
 #ifdef CONFIG_SMP
 	__u32 cpu;

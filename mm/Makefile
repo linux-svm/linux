@@ -37,7 +37,7 @@ mmu-y			:= nommu.o
 mmu-$(CONFIG_MMU)	:= highmem.o memory.o mincore.o \
 			   mlock.o mmap.o mmu_gather.o mprotect.o mremap.o \
 			   msync.o page_vma_mapped.o pagewalk.o \
-			   pgtable-generic.o rmap.o vmalloc.o vma.o vma_exec.o
+			   pgtable-generic.o rmap.o vma.o vma_exec.o
 
 
 ifdef CONFIG_CROSS_MEMORY_ATTACH
@@ -58,7 +58,6 @@ obj-y			:= filemap.o mempool.o oom_kill.o fadvise.o \
 			   debug.o gup.o mmap_lock.o vma_init.o vma_range.o char-mem.o \
 			   $(mmu-y)
 
-obj-$(CONFIG_SVM_PAGETABLE) += svm/
 
 # Give 'page_alloc' its own module-parameter namespace
 page-alloc-y := page_alloc.o
@@ -70,6 +69,11 @@ memory-hotplug-$(CONFIG_MEMORY_HOTPLUG) += memory_hotplug.o
 obj-y += page-alloc.o
 obj-y += page_frag_cache.o
 obj-y += init-mm.o
+ifneq ($(filter y,$(CONFIG_SVM_PAGETABLE) $(CONFIG_SVM)),)
+obj-y += svm/
+endif
+obj-$(CONFIG_MMU_VMALLOC)	+= vmalloc.o
+obj-$(CONFIG_VMALLOC_NOMMU)	+= vmalloc-nommu.o
 obj-y += memblock.o
 obj-y += $(memory-hotplug-y)
 obj-y += slub.o

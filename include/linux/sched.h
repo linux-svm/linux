@@ -49,6 +49,8 @@
 #include <linux/uidgid_types.h>
 #include <linux/tracepoint-defs.h>
 #include <linux/unwind_deferred_types.h>
+#include <linux/svm.h>
+#include <linux/svm_sigframe.h>
 #include <asm/kmap_size.h>
 #include <linux/time64.h>
 #ifndef COMPILE_OFFSETS
@@ -1123,6 +1125,7 @@ struct task_struct {
 	struct completion		*vfork_done;
 
 	/* CLONE_CHILD_SETTID: */
+	/* Verbatim user-supplied address; SVM accepts either VA or PA form. */
 	int __user			*set_child_tid;
 
 	/* CLONE_CHILD_CLEARTID: */
@@ -1229,9 +1232,29 @@ struct task_struct {
 	/* Restored if set_restore_sigmask() was used: */
 	sigset_t			saved_sigmask;
 	struct sigpending		pending;
+	/*
+	 * STORAGE FORM (H-49, M3 Track-B leg 2): holds the user address in the
+	 * form userspace supplied -- an SVM VA for an ordinary mmap'd
+	 * alternate stack, a raw PA only for the static-buffer altstack H-49
+	 * names as the ABI-forced exception.  Every comparison or dereference
+	 * must translate at the point of use (svm_user_va_to_pa()); see
+	 * __on_sig_stack() in sched/signal.h and the Ruling-1 CoW exclusion in
+	 * mm/svm.c.  Deliberately NOT typed svm_va_t: this is a generic
+	 * task_struct field with thirteen non-ARM architecture consumers, and
+	 * H-49 scopes the sparse storage-form types to SVM-owned interfaces.
+	 */
 	unsigned long			sas_ss_sp;
 	size_t				sas_ss_size;
 	unsigned int			sas_ss_flags;
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	struct svm_sigframe_ledger	svm_sigframes;
+	/*
+	 * P-447: the clone child's initial SP (kernel_clone_args::stack, already
+	 * PA-translated by kernel_clone()), set on the FORKING task only around
+	 * copy_mm() so the region CoW share pass can keep that region private.
+	 */
+	unsigned long			svm_fork_child_sp;
+#endif
 
 	struct callback_head		*task_works;
 
@@ -1685,6 +1708,9 @@ struct task_struct {
 
 #ifdef CONFIG_UNWIND_USER
 	struct unwind_task_info		unwind_info;
+#endif
+#ifdef CONFIG_SVM_FAULT_HANDLER
+	struct svm_pending_op		svm_pending_op;
 #endif
 
 	/* CPU-specific state of this task: */
