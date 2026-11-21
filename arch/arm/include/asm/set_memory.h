@@ -6,7 +6,7 @@
 #ifndef _ASMARM_SET_MEMORY_H
 #define _ASMARM_SET_MEMORY_H
 
-#ifdef CONFIG_MMU
+#ifdef CONFIG_ARM_HW_MMU
 int set_memory_ro(unsigned long addr, int numpages);
 int set_memory_rw(unsigned long addr, int numpages);
 int set_memory_x(unsigned long addr, int numpages);
