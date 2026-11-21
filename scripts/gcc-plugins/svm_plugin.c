@@ -20,6 +20,11 @@
 #include "gcc-plugin.h"
 #include "plugin-version.h"
 
+#if GCCPLUGIN_VERSION_MAJOR >= 15
+#define gimple_asm_input_p gimple_asm_basic_p
+#define gimple_asm_set_input gimple_asm_set_basic
+#endif
+
 #include "tree-pass.h"
 #include "context.h"
 #include "function.h"
@@ -27,6 +32,7 @@
 #include "fold-const.h"
 #include "builtins.h"
 #include "tree-cfg.h"
+#include "tree-eh.h"
 #include "gimplify.h"
 #include "cgraph.h"
 #include "tree-dfa.h"
@@ -466,6 +472,8 @@ struct software_virtual_memory_pass : gimple_opt_pass
     tree storage_offset;
     tree storage_addr;
     HOST_WIDE_INT storage_size;
+	HOST_WIDE_INT bitsize;
+	unsigned int low_bit;
     bool reference_shape_mismatch;
   };
 
@@ -717,6 +725,8 @@ static bool get_bitfield_access(tree ref, bitfield_access *access)
 
 	HOST_WIDE_INT bytepos = const_bitpos / BITS_PER_UNIT;
 	HOST_WIDE_INT bit_in_byte = const_bitpos % BITS_PER_UNIT;
+	access->bitsize = const_bitsize;
+	access->low_bit = bit_in_byte;
 
 	access->storage_size = (bit_in_byte + const_bitsize + BITS_PER_UNIT - 1) /
 			       BITS_PER_UNIT;
@@ -4313,9 +4323,9 @@ static void instrument_va_copy(gimple *stmt, instrumentation_context *context)
 		tree pointer, physical, converted, pointed_type = NULL_TREE;
 		gcall *translate;
 
-		/* A scalar va_list source is a value, not a descriptor address. */
-		if (i == 1 && TYPE_MAIN_VARIANT(type) == list_type &&
-		    is_gimple_reg_type(type))
+		/* A by-value source can reside in a register or on the local stack. */
+		if (i == 1 && types_compatible_p(type, list_type) &&
+		    (is_gimple_reg_type(type) || is_local_stack_decl(argument)))
 			continue;
 		if (POINTER_TYPE_P(type))
 			pointed_type = TYPE_MAIN_VARIANT(TREE_TYPE(type));
@@ -4344,6 +4354,168 @@ static void instrument_va_copy(gimple *stmt, instrumentation_context *context)
 				0, SVM_XLAT_XSC_O, 0, SVM_XLAT_FLAG_NOT_ELIGIBLE, false});
 	}
 	update_stmt(call);
+}
+
+static void insert_translated_part(gimple *stmt, gassign *part,
+				   instrumentation_context *context)
+{
+	gimple_set_location(part, gimple_location(stmt));
+	gsi_insert_before(context->gsi, part, GSI_SAME_STMT);
+	update_stmt(part);
+
+	gimple_stmt_iterator part_gsi = gsi_for_stmt(part);
+	instrumentation_context part_context = *context;
+
+	part_context.gsi = &part_gsi;
+	walk_stmt_load_store_addr_ops(part, &part_context, on_load,
+				      on_store, on_addr);
+}
+
+static tree materialize_scalar(tree value, instrumentation_context *context)
+{
+	return force_gimple_operand_gsi(context->gsi, value, true, NULL_TREE,
+					 true, GSI_SAME_STMT);
+}
+
+/* Split before translating so each piece uses its own page's backing. */
+static void split_scalar_access(gimple *stmt, instrumentation_context *context)
+{
+	tree lhs, rhs, ref, base, type, addr, bits_type, bits;
+	HOST_WIDE_INT size, width;
+	unsigned long long displacement = 0;
+	unsigned int align, low_bit = 0, consumed = 0;
+	bool store, bitfield;
+
+	if (BYTES_BIG_ENDIAN || !is_gimple_assign(stmt) ||
+	    !gimple_assign_single_p(stmt) || gimple_has_volatile_ops(stmt) ||
+	    stmt_could_throw_p(cfun, stmt))
+		return;
+	lhs = gimple_assign_lhs(stmt);
+	rhs = gimple_assign_rhs1(stmt);
+	store = is_gimple_val(rhs) && !is_gimple_reg(lhs);
+	if (!store && !gimple_assign_load_p(stmt))
+		return;
+	ref = store ? lhs : rhs;
+	type = TREE_TYPE(ref);
+	if (!(INTEGRAL_TYPE_P(type) || POINTER_TYPE_P(type) ||
+	      SCALAR_FLOAT_TYPE_P(type)) || TYPE_ATOMIC(type) ||
+	    TYPE_VOLATILE(type) || TREE_THIS_VOLATILE(ref) ||
+	    reverse_storage_order_for_component_p(ref))
+		return;
+	base = get_base_address(ref);
+	if (!base || TREE_CODE(base) != MEM_REF || is_local_stack_decl(base))
+		return;
+
+	bitfield = is_bitfield_reference(ref);
+	if (bitfield) {
+		tree container = TREE_CODE(ref) == COMPONENT_REF ?
+				 DECL_BIT_FIELD_TYPE(TREE_OPERAND(ref, 1)) :
+				 TREE_TYPE(TREE_OPERAND(ref, 0));
+		bitfield_access field;
+
+		if (!container || int_size_in_bytes(container) != 8 ||
+		    !INTEGRAL_TYPE_P(type) || !get_bitfield_access(ref, &field) ||
+		    field.bitsize > 64)
+			return;
+		size = field.storage_size;
+		width = field.bitsize;
+		low_bit = field.low_bit;
+		addr = field.storage_addr;
+		bits_type = unsigned_intDI_type_node;
+		align = get_object_alignment(field.inner) / BITS_PER_UNIT;
+		if (tree_fits_shwi_p(field.storage_offset))
+			displacement = tree_to_shwi(field.storage_offset);
+		else
+			align = 1;
+	} else {
+		size = int_size_in_bytes(type);
+		if (size != 2 && size != 4 && size != 8)
+			return;
+		align = get_object_alignment(ref) / BITS_PER_UNIT;
+		/* ARM permits an eight-byte access at four-byte alignment. */
+		if (size <= 4 && align >= size)
+			return;
+		width = size * BITS_PER_UNIT;
+		addr = build_fold_addr_expr(ref);
+		bits_type = size == 8 ? unsigned_intDI_type_node :
+			    size == 4 ? unsigned_intSI_type_node : unsigned_intHI_type_node;
+	}
+	addr = materialize_scalar(fold_convert(ptr_type_node, addr), context);
+	bits = build_zero_cst(bits_type);
+	if (store) {
+		bits = SCALAR_FLOAT_TYPE_P(type) ?
+		       fold_build1(VIEW_CONVERT_EXPR, bits_type, rhs) :
+		       fold_convert(bits_type, rhs);
+		bits = materialize_scalar(bits, context);
+	}
+	for (HOST_WIDE_INT offset = 0; offset < size;) {
+		HOST_WIDE_INT remaining = size - offset;
+		unsigned long long at = displacement + offset;
+		unsigned int step = 1, low = offset ? 0 : low_bit;
+		unsigned int take;
+		unsigned long long mask;
+		tree part_type, part_addr, mem, part, shift;
+
+		if (align >= 4 && at % 4 == 0 && remaining >= 4)
+			step = 4;
+		else if (align >= 2 && at % 2 == 0 && remaining >= 2)
+			step = 2;
+		take = MIN(width - consumed, step * BITS_PER_UNIT - low);
+		mask = (1ULL << take) - 1;
+		part_type = step == 4 ? unsigned_intSI_type_node :
+			    step == 2 ? unsigned_intHI_type_node : unsigned_char_type_node;
+		part_addr = materialize_scalar(fold_build_pointer_plus_hwi(addr, offset),
+					       context);
+		mem = build2(MEM_REF, part_type, part_addr, build_int_cst(ptr_type_node, 0));
+		shift = build_int_cst(integer_type_node, consumed);
+
+		if (store) {
+			part = fold_build2(RSHIFT_EXPR, bits_type, bits, shift);
+			part = fold_build2(BIT_AND_EXPR, part_type,
+					   fold_convert(part_type, part),
+					   build_int_cst(part_type, mask));
+			part = fold_build2(LSHIFT_EXPR, part_type, part,
+					   build_int_cst(integer_type_node, low));
+			if (low || take != step * BITS_PER_UNIT) {
+				tree previous = make_ssa_name(part_type);
+
+				insert_translated_part(stmt,
+					gimple_build_assign(previous, unshare_expr(mem)),
+					context);
+				previous = fold_build2(BIT_AND_EXPR, part_type, previous,
+						       build_int_cst(part_type, ~(mask << low)));
+				part = fold_build2(BIT_IOR_EXPR, part_type, part, previous);
+			}
+			part = materialize_scalar(part, context);
+			if (offset + step == size) {
+				gimple_assign_set_lhs(stmt, mem);
+				gimple_assign_set_rhs_from_tree(context->gsi, part);
+				update_stmt(gsi_stmt(*context->gsi));
+				return;
+			}
+			insert_translated_part(stmt, gimple_build_assign(mem, part), context);
+		} else {
+			part = make_ssa_name(part_type);
+			insert_translated_part(stmt, gimple_build_assign(part, mem), context);
+			part = fold_build2(RSHIFT_EXPR, part_type, part,
+					   build_int_cst(integer_type_node, low));
+			part = fold_build2(BIT_AND_EXPR, part_type, part,
+					   build_int_cst(part_type, mask));
+			part = fold_build2(LSHIFT_EXPR, bits_type,
+					   fold_convert(bits_type, part), shift);
+			bits = materialize_scalar(fold_build2(BIT_IOR_EXPR, bits_type,
+							     bits, part), context);
+		}
+		offset += step;
+		consumed += take;
+	}
+	if (bitfield && !TYPE_UNSIGNED(type) && width < 64)
+		bits = fold_convert(build_nonstandard_integer_type(width, 0), bits);
+	bits = SCALAR_FLOAT_TYPE_P(type) ?
+	       fold_build1(VIEW_CONVERT_EXPR, type, bits) : fold_convert(type, bits);
+	bits = materialize_scalar(bits, context);
+	gimple_assign_set_rhs_from_tree(context->gsi, bits);
+	update_stmt(gsi_stmt(*context->gsi));
 }
 
   virtual unsigned int execute (function *fun) override
@@ -4394,6 +4566,8 @@ static void instrument_va_copy(gimple *stmt, instrumentation_context *context)
 
 		if (instrument_aggregate_copy(stmt, &context))
 			continue;
+	    split_scalar_access(stmt, &context);
+	    stmt = gsi_stmt(gsi);
 	    instrument_folded_mem_ref_addrs (stmt, &context);
 	    walk_stmt_load_store_addr_ops (stmt, &context, on_load,
 					   on_store, on_addr);
