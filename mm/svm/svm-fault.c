@@ -9,6 +9,7 @@
 #include <linux/rmap.h>
 #include <linux/sched/signal.h>
 #include <linux/svm_fault.h>
+#include <linux/svm_identity.h>
 #include <linux/svm_stack.h>
 
 int svm_user_fault(unsigned long addr, unsigned int flags)
@@ -91,6 +92,10 @@ unsigned long svm_user_pa_to_va(struct mm_struct *mm, unsigned long pa)
 	q.va = svm_stack_pa_to_va(mm, pa);
 	if (q.va)
 		return q.va;
+
+	/* Identity-backed text can fault before a PTE exists for rmap. */
+	if (svm_identity_contains(mm, pa))
+		return pa;
 
 	if (!pfn_valid(pfn))
 		return 0;

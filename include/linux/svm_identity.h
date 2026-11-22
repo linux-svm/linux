@@ -16,6 +16,7 @@
 #include <linux/types.h>
 
 struct file;
+struct mm_struct;
 
 /*
  * Map @len bytes read-only (and executable if @exec) into current->mm at
@@ -24,5 +25,8 @@ struct file;
  */
 unsigned long svm_identity_map(struct file *file, loff_t pos, size_t filesz,
 			       size_t len, bool exec);
+
+/* Does this mm own an identity mapping covering @pa? */
+bool svm_identity_contains(struct mm_struct *mm, unsigned long pa);
 
 #endif /* _LINUX_SVM_IDENTITY_H */

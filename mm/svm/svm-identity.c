@@ -166,6 +166,18 @@ static const struct vm_operations_struct svm_identity_vm_ops = {
 	.mremap		= svm_identity_mremap,
 };
 
+bool svm_identity_contains(struct mm_struct *mm, unsigned long pa)
+{
+	struct vm_area_struct *vma;
+	bool found;
+
+	mmap_read_lock(mm);
+	vma = vma_lookup(mm, pa);
+	found = vma && vma->vm_ops == &svm_identity_vm_ops;
+	mmap_read_unlock(mm);
+	return found;
+}
+
 unsigned long svm_identity_map(struct file *file, loff_t pos, size_t filesz,
 			       size_t len, bool exec)
 {
