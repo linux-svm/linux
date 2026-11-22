@@ -4,6 +4,7 @@
  * an MPU fault, into the generic mm.  See <linux/svm_fault.h>.
  */
 #include <linux/mm.h>
+#include <linux/overflow.h>
 #include <linux/io.h>
 #include <linux/pagemap.h>
 #include <linux/rmap.h>
@@ -65,6 +66,8 @@ bad:
 struct svm_pa_to_va {
 	struct mm_struct *mm;
 	unsigned long va;
+	unsigned long offset;
+	bool ambiguous;
 };
 
 static bool svm_pa_to_va_one(struct folio *folio, struct vm_area_struct *vma,
@@ -74,8 +77,15 @@ static bool svm_pa_to_va_one(struct folio *folio, struct vm_area_struct *vma,
 
 	if (vma->vm_mm != q->mm)
 		return true;		/* keep looking */
-	q->va = address;		/* of the folio's first page */
-	return false;
+	if (check_add_overflow(address, q->offset, &address) ||
+	    address < vma->vm_start || address >= vma->vm_end)
+		return true;
+	if (q->va && q->va != address) {
+		q->ambiguous = true;
+		return false;
+	}
+	q->va = address;
+	return true;
 }
 
 unsigned long svm_user_pa_to_va(struct mm_struct *mm, unsigned long pa)
@@ -102,14 +112,16 @@ unsigned long svm_user_pa_to_va(struct mm_struct *mm, unsigned long pa)
 	folio = pfn_folio(pfn);
 	if (!folio_try_get(folio))
 		return 0;
+	q.offset = (pfn - folio_pfn(folio)) << PAGE_SHIFT;
 	if (folio_mapped(folio)) {
 		folio_lock(folio);
 		rmap_walk(folio, &rwc);
 		folio_unlock(folio);
 	}
+	if (q.ambiguous)
+		q.va = 0;
 	if (q.va)
-		q.va += ((pfn - folio_pfn(folio)) << PAGE_SHIFT) +
-			offset_in_page(pa);
+		q.va += offset_in_page(pa);
 	folio_put(folio);
 	return q.va;
 }
