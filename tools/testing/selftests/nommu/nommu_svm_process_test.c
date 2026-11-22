@@ -663,11 +663,12 @@ static int clone_waitpid(void)
 {
 	const size_t stack_size = 64 * 1024;
 	unsigned int child_status = 37;
-	char *stack = malloc(stack_size);
+	char *stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
+			   MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
 	int status = 0, ok;
 	pid_t pid;
 
-	if (!stack)
+	if (stack == MAP_FAILED)
 		return 0;
 	pid = clone(clone_return_status, stack + stack_size,
 		    CLONE_VM | CLONE_VFORK | SIGCHLD, &child_status);
@@ -676,7 +677,7 @@ static int clone_waitpid(void)
 	if (!ok)
 		ksft_print_msg("clone callback: pid=%ld status=%#x errno=%d\n",
 			       (long)pid, status, errno);
-	free(stack);
+	(void)munmap(stack, stack_size);
 	return ok;
 }
 
