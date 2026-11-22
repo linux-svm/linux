@@ -26,6 +26,7 @@
 #include <linux/sched/signal.h>
 
 #include <asm/mpu.h>
+#include <asm/opcodes.h>
 #include <asm/v7m.h>
 
 #include "pmsa-v8.h"
@@ -73,6 +74,19 @@ static enum pmsav8_fault_res pmsav8_fault_resolve(struct pt_regs *regs,
 	}
 	if (r) {
 		/* Installed, and still the access faulted. */
+		if (kind == PMSAv8_ACCESS_FETCH &&
+		    pa + sizeof(u16) == pmsav8_region_end(r) &&
+		    !(r->reg.rbar & PMSAv8_BAR_XN) &&
+		    (r->reg.rbar & PMSAv8_AP_MASK) != PMSAv8_AP_PL1RO_PL0NA &&
+		    __opcode_is_thumb32((u32)__mem_to_opcode_thumb16(
+				    READ_ONCE(*(u16 *)pa)) << 16)) {
+			bool next_installed;
+
+			/* IACCVIOL names the first halfword even if the second faults. */
+			if (!pmsav8_user_lookup(mm, pa + sizeof(u16), &next_installed) ||
+			    !next_installed)
+				return pmsav8_fault_resolve(regs, kind, pa + sizeof(u16));
+		}
 		if (kind == PMSAv8_ACCESS_LOAD &&
 		    (r->reg.rbar & PMSAv8_AP_MASK) != PMSAv8_AP_PL1RW_PL0RW)
 			return pmsav8_svm_fault(regs, PMSAv8_ACCESS_STORE, pa);
