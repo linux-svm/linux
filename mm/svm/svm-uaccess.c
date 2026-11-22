@@ -13,6 +13,7 @@
 
 #include <linux/pgtable.h>
 #include <linux/svm_fault.h>
+#include <linux/svm_stack.h>
 
 /*
  * The kernel address of the page behind @addr, or NULL when the
@@ -64,10 +65,18 @@ static unsigned long soft_user_copy(unsigned long uaddr, void *kbuf,
 
 	while (n) {
 		unsigned long chunk = min(n, PAGE_SIZE - offset_in_page(uaddr));
+		unsigned long addr = uaddr;
 		void *p;
 
+retry:
 		preempt_disable();
-		p = svm_user_walk(mm, uaddr, write);
+		p = svm_user_walk(mm, addr, write);
+		if (!p && addr == uaddr) {
+			/* The ARM stack pointer and its derived addresses are PAs. */
+			addr = svm_stack_pa_to_va(mm, uaddr) ?: uaddr;
+			if (addr != uaddr)
+				p = svm_user_walk(mm, addr, write);
+		}
 		if (p) {
 			if (op == SOFT_USER_READ)
 				memcpy(kbuf, p, chunk);
@@ -79,10 +88,16 @@ static unsigned long soft_user_copy(unsigned long uaddr, void *kbuf,
 		preempt_enable();
 
 		if (!p) {
+			if (!faulthandler_disabled() && addr == uaddr) {
+				unsigned long va = svm_user_pa_to_va(mm, uaddr);
+
+				if (va)
+					addr = va;
+			}
 			if (faulthandler_disabled() ||
-			    svm_user_fault(uaddr, write ? FAULT_FLAG_WRITE : 0))
+			    svm_user_fault(addr, write ? FAULT_FLAG_WRITE : 0))
 				break;
-			continue;
+			goto retry;
 		}
 		uaddr += chunk;
 		kbuf += chunk;
