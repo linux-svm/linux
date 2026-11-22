@@ -432,6 +432,10 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 		return -EAGAIN;
 
 #ifdef CONFIG_SVM
+	/* A native SP needs contiguous backing, including NPTL and altstacks. */
+	if ((flags & (MAP_STACK | MAP_ANONYMOUS | MAP_TYPE)) ==
+	    (MAP_STACK | MAP_ANONYMOUS | MAP_PRIVATE))
+		flags |= MAP_SVM_AFFINE;
 	if (flags & MAP_SVM_AFFINE)
 		flags |= MAP_STACK_SEGMENT;
 	/*
