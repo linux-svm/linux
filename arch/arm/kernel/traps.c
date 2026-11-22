@@ -36,6 +36,7 @@
 #include <asm/traps.h>
 #include <linux/svm.h>
 #include <linux/svm_fault.h>
+#include <uapi/asm/svm_fault.h>
 #include <asm/ptrace.h>
 #include <asm/unwind.h>
 #include <asm/tls.h>
@@ -651,16 +652,35 @@ asmlinkage int arm_syscall(int no, struct pt_regs *regs)
 
 #ifdef CONFIG_SVM
 	/*
-	 * The page fault, as a system call: user code found no usable entry
-	 * for r0 in its page-table walk.  0 means "retry the walk".
+	 * The first loader relocations run before a software walk is possible.
+	 * In resolve mode return the PA after checking the current mm's PTE.
 	 */
 	case NR(svm_fault): {
-		int err = svm_user_fault(regs->ARM_r0,
-					 regs->ARM_r1 ? FAULT_FLAG_WRITE : 0);
+		unsigned long addr = regs->ARM_r0;
+		unsigned int flags = regs->ARM_r1;
+		bool write = flags & __ARM_SVM_FAULT_WRITE;
+		int err;
 
+		if (flags == __ARM_SVM_FAULT_RESOLVE_VA) {
+			unsigned long va, pa;
+
+			va = svm_user_pa_to_va(current->mm, addr);
+			if (va)
+				return va;
+			err = svm_user_resolve(addr, false, &pa);
+			return err ? err : addr;
+		}
+		if (flags & ~(__ARM_SVM_FAULT_WRITE | __ARM_SVM_FAULT_RESOLVE))
+			return -EINVAL;
+		if (flags & __ARM_SVM_FAULT_RESOLVE) {
+			unsigned long pa;
+
+			err = svm_user_resolve(addr, write, &pa);
+			return err ? err : pa;
+		}
+		err = svm_user_fault(addr, write ? FAULT_FLAG_WRITE : 0);
 		if (err == -EFAULT)
-			force_sig_fault(SIGSEGV, SEGV_MAPERR,
-					(void __user *)regs->ARM_r0);
+			force_sig_fault(SIGSEGV, SEGV_MAPERR, (void __user *)addr);
 		return err;
 	}
 #endif

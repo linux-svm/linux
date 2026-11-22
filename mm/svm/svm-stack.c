@@ -8,11 +8,18 @@
 #include <linux/list.h>
 #include <linux/mm.h>
 #include <linux/rculist.h>
+#include <linux/refcount.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/svm_fault.h>
 #include <linux/svm_hwprot.h>
 #include <linux/svm_stack.h>
+
+struct svm_stack_ancestor {
+	refcount_t refs;
+	unsigned long pa;
+	struct svm_stack_ancestor *next;
+};
 
 struct svm_stack_block {
 	/*
@@ -24,7 +31,9 @@ struct svm_stack_block {
 	unsigned long va;		/* == vma->vm_start; never changes */
 	unsigned long len;
 	void *kaddr;			/* the block; its PA is virt_to_phys() */
-	unsigned long parent_pa;	/* PA of the block this one was copied from at fork, or 0 */
+	refcount_t vmas;
+	bool affine;
+	struct svm_stack_ancestor *ancestors;
 };
 
 static unsigned long svm_stack_block_pa(const struct svm_stack_block *blk)
@@ -48,6 +57,7 @@ static struct svm_stack_block *svm_stack_block_new(struct mm_struct *mm,
 	blk->mm = mm;
 	blk->va = va;
 	blk->len = len;
+	refcount_set(&blk->vmas, 1);
 	list_add_rcu(&blk->node, &mm->svm_stack_blocks);
 	return blk;
 }
@@ -65,14 +75,42 @@ static void svm_stack_open(struct vm_area_struct *vma)
 {
 	struct svm_stack_block *parent = vma->vm_private_data;
 	struct svm_stack_block *blk;
+	struct svm_stack_ancestor *ancestor;
 
-	if (!parent || parent->mm == vma->vm_mm)
+	if (!parent)
 		return;
+	if (parent->mm == vma->vm_mm) {
+		refcount_inc(&parent->vmas);
+		return;
+	}
+	if (parent->affine) {
+		list_for_each_entry(blk, &vma->vm_mm->svm_stack_blocks, node) {
+			if (!blk->ancestors ||
+			    blk->ancestors->pa != svm_stack_block_pa(parent))
+				continue;
+			refcount_inc(&blk->vmas);
+			vma->vm_private_data = blk;
+			return;
+		}
+	}
 
+	ancestor = kmalloc(sizeof(*ancestor), GFP_KERNEL);
+	if (!ancestor) {
+		vma->vm_private_data = NULL;
+		return;
+	}
 	blk = svm_stack_block_new(vma->vm_mm, parent->va, parent->len);
 	if (blk) {
 		memcpy(blk->kaddr, parent->kaddr, parent->len);
-		blk->parent_pa = svm_stack_block_pa(parent);
+		refcount_set(&ancestor->refs, 1);
+		ancestor->pa = svm_stack_block_pa(parent);
+		ancestor->next = parent->ancestors;
+		if (ancestor->next)
+			refcount_inc(&ancestor->next->refs);
+		blk->ancestors = ancestor;
+		blk->affine = parent->affine;
+	} else {
+		kfree(ancestor);
 	}
 	vma->vm_private_data = blk;
 }
@@ -83,6 +121,9 @@ static void svm_stack_close(struct vm_area_struct *vma)
 
 	if (!blk || blk->mm != vma->vm_mm)
 		return;
+	vma->vm_private_data = NULL;
+	if (!refcount_dec_and_test(&blk->vmas))
+		return;
 	/* The unmap has cleared the PTEs, and with them the MPU windows. */
 	list_del_rcu(&blk->node);
 	/*
@@ -91,17 +132,25 @@ static void svm_stack_close(struct vm_area_struct *vma)
 	 * MPU fault handler, which runs to completion from user mode: UP only.
 	 */
 	free_pages_exact(blk->kaddr, blk->len);
+	while (blk->ancestors && refcount_dec_and_test(&blk->ancestors->refs)) {
+		struct svm_stack_ancestor *ancestor = blk->ancestors;
+
+		blk->ancestors = ancestor->next;
+		kfree(ancestor);
+	}
 	kfree(blk);
-	vma->vm_private_data = NULL;
 }
 
 static vm_fault_t svm_stack_fault(struct vm_fault *vmf)
 {
 	struct svm_stack_block *blk = vmf->vma->vm_private_data;
-	unsigned long off = vmf->address - vmf->vma->vm_start;
+	unsigned long off;
 	struct page *page;
 
-	if (!blk || blk->mm != vmf->vma->vm_mm || off >= blk->len)
+	if (!blk || blk->mm != vmf->vma->vm_mm)
+		return VM_FAULT_SIGBUS;
+	off = vmf->address - blk->va;
+	if (off >= blk->len)
 		return VM_FAULT_SIGBUS;
 	page = virt_to_page(blk->kaddr + (off & PAGE_MASK));
 	get_page(page);
@@ -109,10 +158,12 @@ static vm_fault_t svm_stack_fault(struct vm_fault *vmf)
 	return 0;
 }
 
-/* One VMA, one block: a stack is unmapped whole, and never moved. */
+/* The ELF interpreter may protect RELRO without moving either fragment. */
 static int svm_stack_may_split(struct vm_area_struct *vma, unsigned long addr)
 {
-	return -EINVAL;
+	struct svm_stack_block *blk = vma->vm_private_data;
+
+	return blk && blk->affine ? 0 : -EINVAL;
 }
 
 static int svm_stack_mremap(struct vm_area_struct *vma)
@@ -138,6 +189,19 @@ int svm_stack_setup(struct vm_area_struct *vma)
 		return -ENOMEM;
 	vma->vm_private_data = blk;
 	vma->vm_ops = &svm_stack_vm_ops;
+	return 0;
+}
+
+int svm_stack_allow_relro(struct mm_struct *mm, unsigned long va)
+{
+	struct vm_area_struct *vma = vma_lookup(mm, va);
+	struct svm_stack_block *blk;
+
+	mmap_assert_write_locked(mm);
+	if (WARN_ON_ONCE(!vma || vma->vm_ops != &svm_stack_vm_ops))
+		return -EFAULT;
+	blk = vma->vm_private_data;
+	blk->affine = true;
 	return 0;
 }
 
@@ -210,12 +274,24 @@ bool svm_stack_fork_delta(struct mm_struct *mm, unsigned long old_pa, long *delt
 {
 	struct svm_stack_block *blk;
 
+	/* A live block takes precedence over an ancestor whose PA was reused. */
 	list_for_each_entry_lockless(blk, &mm->svm_stack_blocks, node) {
-		if (!blk->parent_pa || old_pa < blk->parent_pa ||
-		    old_pa - blk->parent_pa >= blk->len)
-			continue;
-		*delta = (long)(svm_stack_block_pa(blk) - blk->parent_pa);
-		return true;
+		unsigned long base = svm_stack_block_pa(blk);
+
+		if (old_pa >= base && old_pa - base < blk->len)
+			return false;
+	}
+
+	list_for_each_entry_lockless(blk, &mm->svm_stack_blocks, node) {
+		struct svm_stack_ancestor *ancestor;
+
+		/* Spilled pointers may still name a grandparent after nested fork. */
+		for (ancestor = blk->ancestors; ancestor; ancestor = ancestor->next) {
+			if (old_pa < ancestor->pa || old_pa - ancestor->pa >= blk->len)
+				continue;
+			*delta = (long)(svm_stack_block_pa(blk) - ancestor->pa);
+			return true;
+		}
 	}
 	return false;
 }
@@ -233,22 +309,23 @@ static int svm_stack_prefault(struct vm_area_struct *vma)
 {
 	struct svm_stack_block *blk = vma->vm_private_data;
 	struct mm_struct *mm = vma->vm_mm;
-	unsigned int flags = FAULT_FLAG_WRITE;
-	unsigned long off, end, addr;
+	bool write = vma->vm_flags & VM_WRITE;
+	unsigned int flags = write ? FAULT_FLAG_WRITE : 0;
+	unsigned long addr, end = vma->vm_end;
 
 	if (!blk || blk->mm != mm)
 		return -ENOMEM;
+	if (!(vma->vm_flags & (VM_READ | VM_WRITE)))
+		return 0;
 	if (mm != current->mm)
 		flags |= FAULT_FLAG_REMOTE;
-	for (off = 0; off < blk->len; off += PAGE_SIZE) {
-		if (handle_mm_fault(vma, blk->va + off, flags, NULL) &
-		    VM_FAULT_ERROR)
+	for (addr = vma->vm_start; addr < end; addr += PAGE_SIZE) {
+		if (handle_mm_fault(vma, addr, flags, NULL) & VM_FAULT_ERROR)
 			return -ENOMEM;
-		if (svm_user_walk(mm, blk->va + off, true) != blk->kaddr + off)
+		if (svm_user_walk(mm, addr, write) != blk->kaddr + (addr - blk->va))
 			return -ENOMEM;
 	}
-	end = blk->va + blk->len;
-	for (addr = blk->va; addr < end; addr = pmd_addr_end(addr, end))
+	for (addr = vma->vm_start; addr < end; addr = pmd_addr_end(addr, end))
 		if (!svm_hwprot_refill(mm, addr,
 				       svm_stack_block_pa(blk) + (addr - blk->va)))
 			return -ENOMEM;

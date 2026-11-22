@@ -48,6 +48,7 @@ unsigned long svm_stack_range_va_to_pa(struct mm_struct *mm, unsigned long va,
  * block of @mm, else NULL: for the kernel writing a block it has not
  * mapped into user space yet, without going through the PA.
  */
+int svm_stack_allow_relro(struct mm_struct *mm, unsigned long va);
 void *svm_stack_range_kaddr(struct mm_struct *mm, unsigned long va,
 			    unsigned long len);
 

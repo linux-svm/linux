@@ -106,6 +106,16 @@ static int __init svm_require_abi_era_setup(char *str)
 }
 early_param("svm.require_abi_era", svm_require_abi_era_setup);
 
+static inline unsigned long elf_fdpic_stack_pointer(struct mm_struct *mm,
+						   unsigned long va)
+{
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	return va ? svm_stack_va_to_pa(mm, va) : 0;
+#else
+	return va;
+#endif
+}
+
 static int load_elf_fdpic_binary(struct linux_binprm *);
 static int elf_fdpic_fetch_phdrs(struct elf_fdpic_params *, struct file *);
 static int elf_fdpic_map_file(struct elf_fdpic_params *, struct file *,
@@ -674,16 +684,9 @@ static int load_elf_fdpic_binary(struct linux_binprm *bprm)
 	/* Only VA == PA memory is executed, and a stack block is not that. */
 	if (executable_stack == EXSTACK_ENABLE_X)
 		goto error;
-	/*
-	 * An SVM program is built with -fsplit-stack and maps further stack
-	 * segments itself, so p_memsz is not its stack size, as with an MMU.
-	 * The first segment holds the start-up tables and SVM_STACK_INITIAL
-	 * for the code that runs before the first __morestack check, and
-	 * room for exception and signal frames.  A legacy image (era 0)
-	 * keeps p_memsz.
-	 */
+	/* Uninstrumented startup and non-split binaries need their ELF budget. */
 	if (exec_era)
-		stack_size = SVM_STACK_INITIAL;
+		stack_size = max(stack_size, SVM_STACK_INITIAL);
 #endif
 
 #ifdef ELF_FDPIC_FIXED_STACK
@@ -1097,13 +1100,13 @@ static int create_elf_fdpic_tables(struct linux_binprm *bprm,
 	NEW_AUX_ENT(AT_GID,	(elf_addr_t) from_kgid_munged(cred->user_ns, cred->gid));
 	NEW_AUX_ENT(AT_EGID,	(elf_addr_t) from_kgid_munged(cred->user_ns, cred->egid));
 	NEW_AUX_ENT(AT_SECURE,	bprm->secureexec);
-	NEW_AUX_ENT(AT_EXECFN,	bprm->exec);
+	NEW_AUX_ENT(AT_EXECFN, elf_fdpic_stack_pointer(mm, bprm->exec));
 	if (k_platform)
 		NEW_AUX_ENT(AT_PLATFORM,
-			    (elf_addr_t)(unsigned long)u_platform);
+			    elf_fdpic_stack_pointer(mm, (unsigned long)u_platform));
 	if (k_base_platform)
 		NEW_AUX_ENT(AT_BASE_PLATFORM,
-			    (elf_addr_t)(unsigned long)u_base_platform);
+			    elf_fdpic_stack_pointer(mm, (unsigned long)u_base_platform));
 	if (bprm->have_execfd)
 		NEW_AUX_ENT(AT_EXECFD, bprm->execfd);
 #undef NEW_AUX_ENT
@@ -1145,7 +1148,7 @@ static int create_elf_fdpic_tables(struct linux_binprm *bprm,
 
 	p = (char __user *) current->mm->arg_start;
 	for (loop = bprm->argc; loop > 0; loop--) {
-		if (put_user((elf_caddr_t) p, argv++))
+		if (put_user((elf_caddr_t)elf_fdpic_stack_pointer(mm, (unsigned long)p), argv++))
 			return -EFAULT;
 		len = strnlen_user(p, MAX_ARG_STRLEN);
 		if (!len || len > MAX_ARG_STRLEN)
@@ -1159,7 +1162,7 @@ static int create_elf_fdpic_tables(struct linux_binprm *bprm,
 	/* fill in the envv[] array */
 	current->mm->env_start = (unsigned long) p;
 	for (loop = bprm->envc; loop > 0; loop--) {
-		if (put_user((elf_caddr_t)(unsigned long) p, envp++))
+		if (put_user((elf_caddr_t)elf_fdpic_stack_pointer(mm, (unsigned long)p), envp++))
 			return -EFAULT;
 		len = strnlen_user(p, MAX_ARG_STRLEN);
 		if (!len || len > MAX_ARG_STRLEN)
@@ -1709,11 +1712,30 @@ static int elf_fdpic_map_file_by_direct_mmap(struct elf_fdpic_params *params,
 						 phdr->p_filesz + disp,
 						 phdr->p_memsz + disp,
 						 prot & PROT_EXEC);
-		else if ((IS_ENABLED(CONFIG_SVM) && IS_ENABLED(CONFIG_MMU)) && (prot & PROT_EXEC))
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+		else if (prot & PROT_EXEC)
 			maddr = -ELIBBAD;	/* W^X */
+		else {
+			/* FDPIC code uses direct offsets from the GOT across pages. */
+			unsigned long len = phdr->p_memsz + disp;
+			loff_t pos = phdr->p_offset;
+			void *dst;
+
+			maddr = vm_mmap(NULL, maddr, len, prot,
+					flags | MAP_ANONYMOUS | MAP_SVM_AFFINE, 0);
+			if (IS_ERR_VALUE(maddr))
+				return maddr;
+			dst = svm_stack_range_kaddr(current->mm, maddr, len);
+			if (!dst || kernel_read(file, dst + disp, phdr->p_filesz,
+						&pos) != phdr->p_filesz)
+				return -ELIBBAD;
+			k1 = true;	/* The remaining bytes are already zeroed. */
+		}
+#else
 		else
 			maddr = vm_mmap(file, maddr, phdr->p_memsz + disp,
 					prot, flags, phdr->p_offset - disp);
+#endif
 
 		kdebug("mmap[%d] <file> sz=%llx pr=%x fl=%x of=%llx --> %08lx",
 		       loop, (unsigned long long) phdr->p_memsz + disp,

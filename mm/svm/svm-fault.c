@@ -126,10 +126,27 @@ int svm_user_resolve(unsigned long va, bool write, unsigned long *pa)
 
 		preempt_disable();
 		p = svm_user_walk(mm, va, write);
+		if (!p && tries == 0) {
+			unsigned long stack_va = svm_stack_pa_to_va(mm, va);
+			long delta;
+
+			if (!stack_va && svm_stack_fork_delta(mm, va, &delta))
+				stack_va = svm_stack_pa_to_va(mm, va + delta);
+			if (stack_va) {
+				va = stack_va;
+				p = svm_user_walk(mm, va, write);
+			}
+		}
 		preempt_enable();
 		if (p) {
 			*pa = virt_to_phys(p);
 			return 0;
+		}
+		if (tries == 0) {
+			unsigned long mapped = svm_user_pa_to_va(mm, va);
+
+			if (mapped)
+				va = mapped;
 		}
 		err = svm_user_fault(va, write ? FAULT_FLAG_WRITE : 0);
 		if (err)

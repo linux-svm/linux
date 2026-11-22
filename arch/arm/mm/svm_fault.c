@@ -1149,6 +1149,44 @@ int svm_decode_ldst_base_reg(struct pt_regs *regs, unsigned int *rn_out,
 }
 EXPORT_SYMBOL_GPL(svm_decode_ldst_base_reg);
 
+/* An unshifted register offset can carry a stale FDPIC GOT address. */
+int svm_decode_ldst_index_reg(struct pt_regs *regs, unsigned int *rm)
+{
+	u16 hw1 = READ_ONCE(*(u16 *)regs->ARM_pc);
+
+	if ((hw1 & 0xf000) == 0x5000) {
+		*rm = (hw1 >> 6) & 7;
+		return 0;
+	}
+	if ((hw1 & 0xfe00) == 0xf800) {
+		struct svm_t32_ldst_decode d;
+		u16 hw2 = READ_ONCE(*(u16 *)(regs->ARM_pc + 2));
+
+		if (!svm_decode_thumb32_ldst(hw1, hw2, &d) &&
+		    !d.is_hint && !(hw1 & 0x80) && !(hw2 & 0x0ff0)) {
+			*rm = hw2 & 15;
+			if (*rm < 13 || *rm == 14)
+				return 0;
+		}
+	}
+	return -EOPNOTSUPP;
+}
+
+/* RMW builtins keep a VA until their first exclusive access faults. */
+int svm_decode_exclusive_base_reg(struct pt_regs *regs, unsigned int *rn,
+				bool *write)
+{
+	struct svm_t32_excl_decode d;
+	u16 *pc = (u16 *)regs->ARM_pc;
+	int ret = svm_decode_thumb32_excl(pc[0], pc[1], &d);
+
+	if (ret)
+		return ret;
+	*rn = d.rn;
+	*write = d.kind != SVM_ORD_LDA;
+	return 0;
+}
+
 /*
  * T#62 Option E: commit a translated user register value.
  *

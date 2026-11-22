@@ -73,7 +73,12 @@ retry:
 		p = svm_user_walk(mm, addr, write);
 		if (!p && addr == uaddr) {
 			/* The ARM stack pointer and its derived addresses are PAs. */
-			addr = svm_stack_pa_to_va(mm, uaddr) ?: uaddr;
+			long delta;
+
+			addr = svm_stack_pa_to_va(mm, uaddr);
+			if (!addr && svm_stack_fork_delta(mm, uaddr, &delta))
+				addr = svm_stack_pa_to_va(mm, uaddr + delta);
+			addr = addr ?: uaddr;
 			if (addr != uaddr)
 				p = svm_user_walk(mm, addr, write);
 		}

@@ -105,6 +105,11 @@ static inline int svm_base_decoder_selftest_status(void)
 }
 #endif
 
+int svm_decode_ldst_index_reg(struct pt_regs *regs, unsigned int *rm);
+
+int svm_decode_exclusive_base_reg(struct pt_regs *regs, unsigned int *rn,
+				bool *write);
+
 /* Set user register @n in pt_regs and in the exception frame on PSP. */
 void svm_set_user_reg(struct pt_regs *regs, unsigned int n, unsigned long val);
 

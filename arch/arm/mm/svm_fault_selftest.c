@@ -1067,6 +1067,17 @@ static int __init svm_decoder_selftest(void)
 		struct svm_t32_excl_decode d = { 0 };
 		int ret = svm_decode_thumb32_excl(v->hw1, v->hw2, &d);
 		bool ok;
+		u16 insn[2] = { v->hw1, v->hw2 };
+		struct pt_regs regs = { .ARM_pc = (unsigned long)insn };
+		unsigned int rn;
+		bool write;
+		int base_ret = svm_decode_exclusive_base_reg(&regs, &rn, &write);
+
+		if (base_ret != ret || (!ret &&
+		    (rn != d.rn || write != (d.kind != SVM_ORD_LDA)))) {
+			pr_err("exclusive base selftest[%u] %s failed\n", i, v->name);
+			fails++;
+		}
 
 		if (ret != v->expect_ret) {
 			pr_err("excl selftest[%u] %s: decode ret=%d, expected %d (insn=%04x%04x)\n",
@@ -1162,6 +1173,32 @@ static int __init svm_decoder_selftest(void)
 	pr_info("Thumb-16 load/store decode self-test: %zu/%zu vectors OK\n",
 		ARRAY_SIZE(svm_t16_vectors),
 		ARRAY_SIZE(svm_t16_vectors));
+
+	/* Stale GOT index, immediate forms and shifted indexes stay distinct. */
+	{
+		static const struct {
+			u16 insn[2];
+			int rm;
+		} cases[] = {
+			{ { 0x5900, 0 }, 4 },
+			{ { 0x6800, 0 }, -1 },
+			{ { 0xf850, 0x0004 }, 4 },
+			{ { 0xf850, 0x0014 }, -1 },
+			{ { 0xf8d0, 0x0004 }, -1 },
+		};
+
+		for (i = 0; i < ARRAY_SIZE(cases); i++) {
+			struct pt_regs regs = { .ARM_pc = (unsigned long)cases[i].insn };
+			unsigned int rm = ~0U;
+			int ret = svm_decode_ldst_index_reg(&regs, &rm);
+
+			if ((cases[i].rm < 0 && ret != -EOPNOTSUPP) ||
+			    (cases[i].rm >= 0 && (ret || rm != cases[i].rm)))
+				fails++;
+		}
+	}
+	if (WARN_ON(fails))
+		return -EINVAL;
 
 	/* ===== Exported base/intent/span metadata self-test ===== */
 	fails = 0;

@@ -432,6 +432,8 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 		return -EAGAIN;
 
 #ifdef CONFIG_SVM
+	if (flags & MAP_SVM_AFFINE)
+		flags |= MAP_STACK_SEGMENT;
 	/*
 	 * A stack segment is private, anonymous and of fixed size, and not
 	 * executable: only VA == PA memory is.
@@ -602,6 +604,16 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 	}
 
 	addr = mmap_region(file, addr, len, vma_flags, pgoff, uf);
+#ifdef CONFIG_SVM
+	if ((flags & MAP_SVM_AFFINE) && !IS_ERR_VALUE(addr)) {
+		int err = svm_stack_allow_relro(mm, addr);
+
+		if (err) {
+			do_munmap(mm, addr, len, uf);
+			return err;
+		}
+	}
+#endif
 #ifdef CONFIG_ARCH_SVM_STACK_PREFAULT
 	if ((flags & MAP_STACK_SEGMENT) && !IS_ERR_VALUE(addr)) {
 		int err = svm_stack_mmap_prefault(mm, addr, uf);

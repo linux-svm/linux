@@ -33,17 +33,25 @@
 #include <linux/svm_pin.h>
 #include <linux/uaccess.h>
 
+#ifdef CONFIG_ARM
+#include <uapi/asm/svm_fault.h>
+#endif
+
 /*
  * The root of the table that user code walks (__svm_walk in
  * compiler_plugin/svm_walk.S): the page directory itself, 10/10/12 with
  * Linux PTEs (asm/pgtable-2level.h).
  *
- * TODO(svm-mmu): with SVM_HARDWARE_PROTECTION no MPU region lets user code
- * read it; that configuration needs its own user-visible table.
+ * With an MPU, the same slot selects the kernel walk. The kernel's page
+ * tables remain inaccessible in user mode.
  */
 static unsigned long svm_user_table_root(struct mm_struct *mm)
 {
+#if defined(CONFIG_ARM) && defined(CONFIG_SVM_HARDWARE_PROTECTION)
+	return __ARM_SVM_WALK_KERNEL;
+#else
 	return (unsigned long)mm->pgd;
+#endif
 }
 
 long svm_prctl(int option, unsigned long arg2, unsigned long arg3,

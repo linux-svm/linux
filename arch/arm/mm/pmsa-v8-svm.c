@@ -30,7 +30,9 @@
 #include <linux/pgtable.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
+#include <linux/sched/task_stack.h>
 #include <linux/svm.h>
+#include <linux/svm_fault.h>
 #include <linux/svm_hwprot.h>
 #include <linux/svm_mm.h>
 #include <linux/svm_stack.h>
@@ -144,6 +146,17 @@ static enum pmsav8_fault_res pmsav8_svm_stale_stack(struct pt_regs *regs,
 	if (!(svm_stack_fork_delta(mm, base, &base_delta) ||
 	      (base && svm_stack_fork_delta(mm, base - 1, &base_delta))) ||
 	    base_delta != delta) {
+		unsigned int rm;
+
+		/* GCC may place the GOT PA in Rm and a small offset in Rn. */
+		if (!svm_decode_ldst_index_reg(regs, &rm) && rm != rn &&
+		    base + regs->uregs[rm] == pa &&
+		    svm_stack_fork_delta(mm, regs->uregs[rm], &base_delta) &&
+		    base_delta == delta) {
+			rn = rm;
+			base = regs->uregs[rm];
+			goto repair;
+		}
 		pmsav8_svm_lazy_pa_count(&svm_lazy_pa_translations_fail_nomap,
 					 SVM_MM_STAT_LAZY_PA_TRANSLATIONS_FAIL_NOMAP);
 		pr_err_ratelimited("svm: stale stack PA %08lx at pc=%08lx: base r%u=%08lx is not in the same block\n",
@@ -151,6 +164,7 @@ static enum pmsav8_fault_res pmsav8_svm_stale_stack(struct pt_regs *regs,
 		return PMSAv8_FAULT_ERROR;
 	}
 
+repair:
 	/* Writes pt_regs and the exception frame on PSP. */
 	svm_set_user_reg(regs, rn, base + delta);
 	pmsav8_svm_lazy_pa_count(&svm_lazy_pa_translations_ok,
@@ -279,6 +293,47 @@ bool pmsav8_svm_resume_work(struct svm_pending_op *op, unsigned int kind)
 	if (kind < SVM_PEND_MPU_BASE + SVM_HWPROT_LOAD ||
 	    kind > SVM_PEND_MPU_BASE + SVM_HWPROT_FETCH)
 		return false;
+
+	if (kind != SVM_PEND_MPU_BASE + SVM_HWPROT_FETCH) {
+		struct pt_regs *regs = task_pt_regs(current);
+		struct vm_area_struct *vma;
+		unsigned int rn, len, span;
+		unsigned long translated, last;
+		int is_write;
+		bool write, mapped = false;
+
+		/* Uninstrumented libc code and RMW builtins still use VAs. */
+		if (regs->ARM_pc != svm_pa_to_ulong(op->pc) ||
+		    svm_decode_ldst_base_reg(regs, &rn, &len, &is_write, &span))
+			goto refill;
+		write = is_write;
+		if (svm_decode_exclusive_base_reg(regs, &len, &write))
+			write = is_write;
+		mmap_read_lock(current->mm);
+		vma = vma_lookup(current->mm, pa);
+		if (vma && span && pa + span - 1 >= pa &&
+		    pa + span - 1 < vma->vm_end) {
+			unsigned long base = regs->uregs[rn];
+			unsigned int rm;
+
+			mapped = rn < 15 && base >= vma->vm_start &&
+				 base < vma->vm_end;
+			if (!mapped && !svm_decode_ldst_index_reg(regs, &rm)) {
+				base = regs->uregs[rm];
+				mapped = base >= vma->vm_start && base < vma->vm_end;
+				if (mapped)
+					rn = rm;
+			}
+		}
+		mmap_read_unlock(current->mm);
+		if (mapped && !svm_user_resolve(pa, write, &translated) &&
+		    !svm_user_resolve(pa + span - 1, write, &last) &&
+		    last - translated == span - 1) {
+			svm_set_user_reg(regs, rn, regs->uregs[rn] + translated - pa);
+			pa = translated;
+		}
+	}
+refill:
 
 	err = svm_hwprot_fault(pa, kind - SVM_PEND_MPU_BASE);
 	switch (err) {
