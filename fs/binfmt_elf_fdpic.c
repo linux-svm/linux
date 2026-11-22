@@ -880,15 +880,23 @@ static int load_elf_fdpic_binary(struct linux_binprm *bprm)
 	 * the regs structure is required.
 	 */
 	dynaddr = interp_params.dynamic_addr ?: exec_params.dynamic_addr;
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	/* The loader dereferences the stack-resident maps before setup of TLS. */
+	ELF_FDPIC_PLAT_INIT(regs,
+			    svm_stack_va_to_pa(current->mm, exec_params.map_addr),
+			    svm_stack_va_to_pa(current->mm, interp_params.map_addr),
+			    dynaddr);
+#else
 	ELF_FDPIC_PLAT_INIT(regs, exec_params.map_addr, interp_params.map_addr,
 			    dynaddr);
+#endif
 #endif
 
 	finalize_exec(bprm);
 	/* everything is now ready... get the userspace context ready to roll */
 	entryaddr = interp_params.entry_addr ?: exec_params.entry_addr;
 #if defined(CONFIG_SVM) && defined(CONFIG_MMU)
-	/* The stack pointer holds a PA; everything else handed over is a VA. */
+	/* The initial stack pointer is a physical address. */
 	start_thread(regs, entryaddr,
 		     svm_stack_va_to_pa(current->mm, current->mm->start_stack));
 #else
