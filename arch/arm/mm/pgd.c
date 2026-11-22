@@ -80,7 +80,8 @@ pgd_t *pgd_alloc(struct mm_struct *mm)
 #endif /* CONFIG_KASAN */
 #endif /* CONFIG_LPAE */
 
-	if (!vectors_high()) {
+	/* Software page tables do not map hardware exception vectors. */
+	if (!vectors_high() && !IS_ENABLED(CONFIG_SVM)) {
 		/*
 		 * On ARM, first page must always be allocated since it
 		 * contains the machine vectors. The vectors are always high
