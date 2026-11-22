@@ -307,10 +307,15 @@ bool pmsav8_svm_resume_work(struct svm_pending_op *op, unsigned int kind)
 			svm_pend_retry_reset(op);
 			return true;
 		}
-		if (regs->ARM_pc != svm_pa_to_ulong(op->pc) ||
-		    svm_decode_ldst_base_reg(regs, &rn, &len, &is_write, &span) ||
-		    svm_decode_exclusive_base_reg(regs, &rn, &write))
+		if (regs->ARM_pc != svm_pa_to_ulong(op->pc))
 			goto refill;
+		if (svm_decode_ldst_base_reg(regs, &rn, &len, &is_write, &span)) {
+			if (svm_decode_exclusive_base_reg(regs, &rn, &write))
+				goto refill;
+			is_write = write;
+		} else {
+			write = is_write;
+		}
 		mmap_read_lock(current->mm);
 		vma = vma_lookup(current->mm, pa);
 		if (vma && span && pa + span - 1 >= pa &&
@@ -328,6 +333,21 @@ bool pmsav8_svm_resume_work(struct svm_pending_op *op, unsigned int kind)
 			}
 		}
 		mmap_read_unlock(current->mm);
+		/* A fork child may retain a PA into a private, non-stack VMA. */
+		if (!mapped && rn < 15 && span && pa + span - 1 >= pa) {
+			unsigned long base = regs->uregs[rn];
+			unsigned long base_va = svm_user_pa_to_va(current->mm, base);
+			unsigned long fault_va = svm_user_pa_to_va(current->mm, pa);
+
+			if (base_va && fault_va && fault_va - base_va == pa - base) {
+				mmap_read_lock(current->mm);
+				vma = vma_lookup(current->mm, fault_va);
+				mapped = vma && fault_va >= vma->vm_start &&
+					fault_va + span - 1 >= fault_va &&
+					fault_va + span - 1 < vma->vm_end;
+				mmap_read_unlock(current->mm);
+			}
+		}
 		if (mapped && !svm_user_resolve(pa, write, &translated) &&
 		    !svm_user_resolve(pa + span - 1, write, &last) &&
 		    last - translated == span - 1) {
