@@ -303,12 +303,14 @@ bool pmsav8_svm_resume_work(struct svm_pending_op *op, unsigned int kind)
 		bool write, mapped = false;
 
 		/* Uninstrumented libc code and RMW builtins still use VAs. */
+		if (!svm_emulate_user_ldst(regs, pa)) {
+			svm_pend_retry_reset(op);
+			return true;
+		}
 		if (regs->ARM_pc != svm_pa_to_ulong(op->pc) ||
-		    svm_decode_ldst_base_reg(regs, &rn, &len, &is_write, &span))
+		    svm_decode_ldst_base_reg(regs, &rn, &len, &is_write, &span) ||
+		    svm_decode_exclusive_base_reg(regs, &rn, &write))
 			goto refill;
-		write = is_write;
-		if (svm_decode_exclusive_base_reg(regs, &len, &write))
-			write = is_write;
 		mmap_read_lock(current->mm);
 		vma = vma_lookup(current->mm, pa);
 		if (vma && span && pa + span - 1 >= pa &&

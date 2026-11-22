@@ -1200,6 +1200,40 @@ static int __init svm_decoder_selftest(void)
 	if (WARN_ON(fails))
 		return -EINVAL;
 
+	/* VA emulation preserves register offsets and pre/post writeback. */
+	{
+		static const struct {
+			u16 h1, h2;
+			unsigned long address, writeback;
+			unsigned int size, count;
+			bool load, wb;
+		} cases[] = {
+			{ 0x5900, 0, 0x1020, 0, 4, 1, true, false },
+			{ 0x8081, 0, 0x1004, 0, 2, 1, false, false },
+			{ 0xf850, 0x1f04, 0x1004, 0x1004, 4, 1, true, true },
+			{ 0xf850, 0x1b04, 0x1000, 0x1004, 4, 1, true, true },
+			{ 0xe9d0, 0x1202, 0x1008, 0, 4, 2, true, false },
+			{ 0xe8b0, 0x0006, 0x1000, 0x1008, 4, 2, true, true },
+		};
+
+		for (i = 0; i < ARRAY_SIZE(cases); i++) {
+			struct pt_regs regs = { .ARM_r0 = 0x1000, .ARM_r4 = 0x20 };
+			struct svm_user_transfer x;
+			int ret = svm_decode_user_transfer(&regs, cases[i].h1,
+							  cases[i].h2, &x);
+
+			if (ret || x.start != cases[i].address ||
+			    x.size != cases[i].size || x.count != cases[i].count ||
+			    x.load != cases[i].load || x.wb != cases[i].wb ||
+			    (x.wb && x.writeback != cases[i].writeback)) {
+				pr_err("VA transfer selftest[%u] failed\n", i);
+				fails++;
+			}
+		}
+	}
+	if (WARN_ON(fails))
+		return -EINVAL;
+
 	/* ===== Exported base/intent/span metadata self-test ===== */
 	fails = 0;
 	for (i = 0; i < ARRAY_SIZE(svm_base_decode_vectors); i++) {

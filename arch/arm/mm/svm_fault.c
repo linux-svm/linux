@@ -20,6 +20,9 @@
 #include <linux/mm.h>
 #include <linux/svm.h>
 #include <linux/errno.h>
+#include <linux/overflow.h>
+#include <linux/uaccess.h>
+#include <asm/opcodes.h>
 #include <linux/init.h>
 
 #include <asm/ptrace.h>
@@ -49,6 +52,8 @@ static int svm_hw_frame_slot(unsigned int n)
 	case 3: return 3;
 	case 12: return 4;
 	case 14: return 5;
+	case 15: return 6;
+	case 16: return 7;
 	default: return -1;
 	}
 }
@@ -1184,6 +1189,182 @@ int svm_decode_exclusive_base_reg(struct pt_regs *regs, unsigned int *rn,
 		return ret;
 	*rn = d.rn;
 	*write = d.kind != SVM_ORD_LDA;
+	return 0;
+}
+
+struct svm_user_transfer {
+	unsigned long start, writeback;
+	u16 list;
+	u8 registers[16];
+	unsigned int rn, size, count, length;
+	bool load, wb, sign;
+};
+
+static int svm_decode_user_transfer(struct pt_regs *regs, u16 h1, u16 h2,
+				    struct svm_user_transfer *x)
+{
+	unsigned long base, offset;
+	unsigned int n;
+
+	memset(x, 0, sizeof(*x));
+	if ((h1 & 0xf800) < 0xe800) {
+		struct svm_t16_ldst_decode d;
+
+		if (svm_decode_thumb16_ldst(h1, &d) || d.rn == 13)
+			return -EOPNOTSUPP;
+		x->length = 2;
+		x->rn = d.rn;
+		x->size = d.size;
+		x->load = !d.is_store;
+		x->sign = d.sign_extend;
+		base = regs->uregs[d.rn];
+		if (d.is_block) {
+			x->list = d.reg_list;
+			x->wb = d.wb;
+			offset = d.reg_count * sizeof(u32);
+			x->start = d.is_decrement ? base - offset : base;
+			x->writeback = d.is_decrement ? base - offset : base + offset;
+		} else {
+			x->registers[0] = d.rt;
+			x->count = 1;
+			if (d.kind == SVM_T16_REG)
+				offset = regs->uregs[(h1 >> 6) & 7];
+			else
+				offset = ((h1 >> 6) & 31) * d.size;
+			x->start = base + offset;
+		}
+	} else {
+		struct svm_t32_ldst_decode d;
+		struct svm_t32_ldst_dual_decode dd;
+		struct svm_t32_ldst_block_decode db;
+
+		x->length = 4;
+		if (!svm_decode_thumb32_ldst(h1, h2, &d) && !d.is_hint) {
+			x->rn = d.rn;
+			x->size = d.size;
+			x->load = !d.is_store;
+			x->sign = d.sign_extend;
+			x->registers[0] = d.rt;
+			x->count = 1;
+			base = regs->uregs[d.rn];
+			if (d.imm8_form) {
+				x->writeback = d.add ? base + d.imm8 : base - d.imm8;
+				x->start = d.index ? x->writeback : base;
+				x->wb = d.wb;
+			} else {
+				offset = h1 & 0x80 ? h2 & 0xfff :
+					 regs->uregs[h2 & 15] << ((h2 >> 4) & 3);
+				x->start = base + offset;
+			}
+		} else if (!svm_decode_thumb32_ldst_dual(h1, h2, &dd)) {
+			x->rn = dd.rn;
+			x->size = sizeof(u32);
+			x->load = !dd.is_store;
+			x->registers[0] = dd.rt;
+			x->registers[1] = dd.rt2;
+			x->count = 2;
+			base = regs->uregs[dd.rn];
+			offset = dd.imm8 * sizeof(u32);
+			x->writeback = dd.u_add ? base + offset : base - offset;
+			x->start = dd.is_post ? base : x->writeback;
+			x->wb = dd.writeback;
+		} else if (!svm_decode_thumb32_ldst_block(h1, h2, &db)) {
+			x->rn = db.rn;
+			x->size = sizeof(u32);
+			x->load = !db.is_store;
+			x->list = db.reg_list;
+			x->wb = db.writeback;
+			base = regs->uregs[db.rn];
+			offset = db.reg_count * sizeof(u32);
+			x->start = db.is_decrement ? base - offset : base;
+			x->writeback = db.is_decrement ? base - offset : base + offset;
+		} else {
+			return -EOPNOTSUPP;
+		}
+	}
+	for (n = 0; n < 16; n++)
+		if (x->list & BIT(n))
+			x->registers[x->count++] = n;
+	return x->rn == 13 ? -EOPNOTSUPP : 0;
+}
+
+/* Execute a raw VA access without changing the pointer's C-visible value. */
+int svm_emulate_user_ldst(struct pt_regs *regs, unsigned long fault)
+{
+	struct svm_user_transfer x;
+	struct vm_area_struct *vma;
+	struct pt_regs next = *regs;
+	unsigned long end, address, value;
+	u16 h1, h2 = 0;
+	unsigned int n;
+	bool mapped;
+
+	mmap_read_lock(current->mm);
+	vma = vma_lookup(current->mm, fault);
+	mapped = vma != NULL;
+	mmap_read_unlock(current->mm);
+	if (!mapped)
+		return -EOPNOTSUPP;
+	if (copy_from_user(&h1, (void __user *)regs->ARM_pc, sizeof(h1)))
+		return -EFAULT;
+	if ((h1 & 0xf800) >= 0xe800 &&
+	    copy_from_user(&h2, (void __user *)(regs->ARM_pc + 2), sizeof(h2)))
+		return -EFAULT;
+	if (svm_decode_user_transfer(regs, h1, h2, &x))
+		return -EOPNOTSUPP;
+	if (!x.count || check_add_overflow(x.start, x.count * x.size, &end) ||
+	    fault < x.start || fault >= end ||
+	    check_add_overflow(regs->ARM_pc, x.length, &next.ARM_pc))
+		return -EFAULT;
+	if (regs->ARM_cpsr & PSR_IT_MASK) {
+		u32 condition = (regs->ARM_cpsr & 0xf000) << 16;
+
+		next.ARM_cpsr = it_advance(regs->ARM_cpsr);
+		if (arm_check_condition(condition, regs->ARM_cpsr) !=
+		    ARM_OPCODE_CONDTEST_PASS)
+			goto commit;
+	}
+	address = x.start;
+	for (n = 0; n < x.count; n++, address += x.size) {
+		unsigned int reg = x.registers[n];
+		u8 *bytes = (u8 *)&value;
+
+		if (reg == 13)
+			return -EOPNOTSUPP;
+		value = x.load ? 0 : regs->uregs[reg];
+		if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+			bytes += sizeof(value) - x.size;
+		if (x.load) {
+			if (copy_from_user(bytes, (void __user *)address, x.size))
+				return -EFAULT;
+			if (x.sign)
+				value = x.size == 1 ? (long)(s8)value : (long)(s16)value;
+			if (reg == 15) {
+				if (!(value & 1) || (next.ARM_cpsr & PSR_IT_MASK))
+					return -EFAULT;
+				value &= ~1UL;
+				mmap_read_lock(current->mm);
+				vma = vma_lookup(current->mm, value);
+				mapped = vma && (vma->vm_flags & VM_EXEC);
+				mmap_read_unlock(current->mm);
+				if (!mapped)
+					return -EFAULT;
+			}
+			next.uregs[reg] = value;
+		} else if (copy_to_user((void __user *)address, bytes, x.size)) {
+			return -EFAULT;
+		}
+	}
+	if (x.wb)
+		next.uregs[x.rn] = x.writeback;
+commit:
+	for (n = 0; n < 15; n++)
+		if (n != 13 && regs->uregs[n] != next.uregs[n])
+			svm_set_user_reg(regs, n, next.uregs[n]);
+	regs->ARM_pc = next.ARM_pc;
+	regs->ARM_cpsr = next.ARM_cpsr;
+	svm_patch_hw_frame(15, next.ARM_pc);
+	svm_patch_hw_frame(16, next.ARM_cpsr);
 	return 0;
 }
 
