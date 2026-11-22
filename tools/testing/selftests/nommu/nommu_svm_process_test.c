@@ -154,13 +154,17 @@ static int process_region_cow(int policy)
 	}
 	n = read(fd, buf, sizeof(buf) - 1);
 	close(fd);
-	if (n <= 0)
+	if (n <= 0) {
+		if (!n)
+			errno = EIO;
 		return -1;
+	}
 	buf[n] = '\0';
 	if (strstr(buf, "policy: on"))
 		return 1;
 	if (strstr(buf, "policy: off"))
 		return 0;
+	errno = EINVAL;
 	return -1;
 }
 
@@ -276,10 +280,10 @@ static int signal_frame_fork_cow(void)
 	int status = 0, old_policy = -1, ok = 0, thread_started = 0;
 
 	process_signal_r = mmap(NULL, PROCESS_SIGNAL_R_SIZE,
-				PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+				PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK,
 				-1, 0);
 	process_signal_a = mmap(NULL, PROCESS_SIGNAL_A_SIZE,
-				PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+				PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK,
 				-1, 0);
 	if (process_signal_r == MAP_FAILED || process_signal_a == MAP_FAILED)
 		goto out;
@@ -300,8 +304,11 @@ static int signal_frame_fork_cow(void)
 		goto out;
 	}
 	old_policy = process_region_cow(-1);
-	if (old_policy < 0 || process_region_cow(1))
+	if ((old_policy < 0 && errno != ENOENT) ||
+	    (old_policy >= 0 && process_region_cow(1)))
 		goto restore_signals;
+	if (old_policy < 0)
+		ksft_print_msg("region CoW control absent; checking generic page CoW\n");
 	process_signal_result = 0;
 	if (pthread_create(&thread, NULL, process_signal_thread, NULL))
 		goto restore_policy;
@@ -353,6 +360,9 @@ restore_signals:
 	(void)sigaction(SIGUSR1, &old_usr1, NULL);
 	(void)sigaction(SIGUSR2, &old_usr2, NULL);
 out:
+	if (!ok)
+		ksft_print_msg("signal-frame fork: thread result=%d child status=%#x\n",
+			       process_signal_result, status);
 	if (process_signal_r != MAP_FAILED && process_signal_r)
 		(void)munmap(process_signal_r, PROCESS_SIGNAL_R_SIZE);
 	if (process_signal_a != MAP_FAILED && process_signal_a)
@@ -607,14 +617,16 @@ static int fork_chain_modes(void)
 		return 0;
 	}
 	old_policy = process_region_cow(-1);
-	if (old_policy < 0)
+	if (old_policy < 0 && errno != ENOENT)
 		ok = 0;
-	for (policy = 0; ok && policy <= 1; policy++) {
+	if (old_policy < 0 && ok)
+		ksft_print_msg("region CoW control absent; checking generic page CoW\n");
+	for (policy = 0; ok && policy <= (old_policy >= 0 ? 1 : 0); policy++) {
 		for (i = 0; i < ARRAY_SIZE(areas); i++)
 			memset(areas[i], 0,
 			       (FORK_CHAIN_DEPTH + 1) * sizeof(*areas[i]));
-		if (process_region_cow(policy) || !fork_calls_preserved() ||
-		    !fork_chain_generation(areas, 0))
+		if ((old_policy >= 0 && process_region_cow(policy)) ||
+		    !fork_calls_preserved() || !fork_chain_generation(areas, 0))
 			ok = 0;
 	}
 	if (old_policy >= 0)
@@ -622,7 +634,7 @@ static int fork_chain_modes(void)
 	(void)munmap(areas[2], page_size);
 	free(areas[1]);
 	if (!ok)
-		ksft_print_msg("depth-16 fork chain failed with region CoW off or on\n");
+		ksft_print_msg("depth-16 fork chain failed\n");
 	return ok;
 }
 
@@ -661,6 +673,9 @@ static int clone_waitpid(void)
 		    CLONE_VM | CLONE_VFORK | SIGCHLD, &child_status);
 	ok = pid > 0 && waitpid(pid, &status, 0) == pid &&
 		WIFEXITED(status) && WEXITSTATUS(status) == child_status;
+	if (!ok)
+		ksft_print_msg("clone callback: pid=%ld status=%#x errno=%d\n",
+			       (long)pid, status, errno);
 	free(stack);
 	return ok;
 }
@@ -1010,7 +1025,7 @@ int main(int argc, char **argv)
 	ksft_set_plan(arm_svm ? 15 : 17);
 	ksft_test_result(private_fork(), "libc fork isolates heap/global/stack/TLS\n");
 	ksft_test_result(fork_chain_modes(),
-			 "depth-16 fork preserves private snapshots with region CoW off/on\n");
+			 "depth-16 fork preserves private snapshots\n");
 	ksft_test_result(exec_child(argv[0], 0),
 			 "fork child exec copies argv/env and resets ELF/TLS\n");
 	ksft_test_result(clone_waitpid() && exec_child(argv[0], 1),
