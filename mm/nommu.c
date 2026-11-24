@@ -43,6 +43,7 @@
 #include <linux/security.h>
 #include <linux/syscalls.h>
 #include <linux/audit.h>
+#include <linux/ptrace.h>
 #include <linux/printk.h>
 
 #include <linux/uaccess.h>
@@ -3110,6 +3111,20 @@ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm,
 				goto unlock_child;
 		}
 		vma_iter_init(&vmi, oldmm, 0);
+	}
+#endif
+#ifdef CONFIG_UML_SVM_TABLE
+	/* The child returns through its inherited stack before it can fault. */
+	if (oldmm == current->mm) {
+		unsigned long stack = child_stack ?: current_user_stack_pointer();
+
+		down_read(&nommu_region_sem);
+		vma = stack ? vma_lookup(oldmm, stack - 1) : NULL;
+		if (vma)
+			active_stack_start = vma->vm_start;
+		else
+			eager_private = true;
+		up_read(&nommu_region_sem);
 	}
 #endif
 	ret = svm_fork_prepare_mm(mm, oldmm, &plan);
