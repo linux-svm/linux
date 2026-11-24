@@ -1015,6 +1015,31 @@ static bool get_bitfield_access(tree ref, bitfield_access *access)
 
   static bool on_load (gimple *stmt, tree base, tree ref, void *data)
   {
+    if (gcall *call = dyn_cast<gcall *> (stmt)) {
+      tree type = TREE_TYPE (ref);
+      if (AGGREGATE_TYPE_P (type) && !is_local_stack_decl (base)
+          && !TREE_THIS_VOLATILE (ref) && !TYPE_VOLATILE (type)
+          && !TYPE_ATOMIC (type) && is_gimple_addressable (ref)
+          && int_size_in_bytes (type) > 0) {
+        auto *gsi = static_cast<instrumentation_context *> (data)->gsi;
+        for (unsigned i = 0; i < gimple_call_num_args (call); i++) {
+          if (gimple_call_arg (call, i) != ref)
+            continue;
+          tree tmp = create_tmp_var (type, "svm_by_value");
+          TREE_ADDRESSABLE (tmp) = 1;
+          tree src = fold_convert (const_ptr_type_node,
+                                   build_fold_addr_expr (unshare_expr (ref)));
+          src = force_gimple_operand_gsi (gsi, src, true, NULL_TREE, true, GSI_SAME_STMT);
+          tree dst = build_fold_addr_expr (tmp);
+          gcall *copy = gimple_build_call (svm_aggregate_copy_decl (), 3, dst, src,
+                                           build_int_cst (size_type_node, int_size_in_bytes (type)));
+          gimple_set_location (copy, gimple_location (call));
+          gsi_insert_before (gsi, copy, GSI_SAME_STMT);
+          gimple_call_set_arg (call, i, tmp);
+          update_stmt (call);
+        }
+      }
+    }
     if (!is_gimple_assign (stmt))
       {
         tree access_type = TREE_TYPE (ref);
@@ -4238,35 +4263,45 @@ static bool get_bitfield_access(tree ref, bitfield_access *access)
     gcall *call = dyn_cast<gcall *> (stmt);
     if (!call)
       return;
-    tree decl = gimple_call_fndecl (call);
-    if (!decl || !fndecl_built_in_p (decl, BUILT_IN_NORMAL)
-        || !DECL_NAME (decl))
-      return;
-    const char *name = IDENTIFIER_POINTER (DECL_NAME (decl));
-    if (std::strncmp (name, "__atomic_", 9) != 0
-        && std::strncmp (name, "__sync_", 7) != 0)
-      return;
-
-    unsigned int size = 0;
-    const char *suffix = std::strrchr (name, '_');
-    if (suffix)
+    unsigned int size = 0, count = 1;
+    if (gimple_call_internal_p (call, IFN_ATOMIC_COMPARE_EXCHANGE))
       {
-        if (std::strcmp (suffix, "_1") == 0) size = 1;
-        else if (std::strcmp (suffix, "_2") == 0) size = 2;
-        else if (std::strcmp (suffix, "_4") == 0) size = 4;
-        else if (std::strcmp (suffix, "_8") == 0) size = 8;
-        else if (std::strcmp (suffix, "_16") == 0) size = 16;
+        /* The internal form takes the expected value itself. */
+        HOST_WIDE_INT width = tree_to_shwi (gimple_call_arg (call, 3)) & 255;
+        if (width <= 0 || width > 16)
+          return;
+        size = width;
       }
-    if (std::strcmp (name, "__atomic_test_and_set") == 0
-        || std::strcmp (name, "__atomic_clear") == 0)
-      size = 1;
+    else
+      {
+        tree decl = gimple_call_fndecl (call);
+        if (!decl || !fndecl_built_in_p (decl, BUILT_IN_NORMAL)
+            || !DECL_NAME (decl))
+          return;
+        const char *name = IDENTIFIER_POINTER (DECL_NAME (decl));
+        if (std::strncmp (name, "__atomic_", 9) != 0
+            && std::strncmp (name, "__sync_", 7) != 0)
+          return;
+
+        const char *suffix = std::strrchr (name, '_');
+        if (suffix)
+          {
+            if (std::strcmp (suffix, "_1") == 0) size = 1;
+            else if (std::strcmp (suffix, "_2") == 0) size = 2;
+            else if (std::strcmp (suffix, "_4") == 0) size = 4;
+            else if (std::strcmp (suffix, "_8") == 0) size = 8;
+            else if (std::strcmp (suffix, "_16") == 0) size = 16;
+          }
+        if (std::strcmp (name, "__atomic_test_and_set") == 0
+            || std::strcmp (name, "__atomic_clear") == 0)
+          size = 1;
+        /* compare_exchange also reads and, on failure, writes *expected.
+           Desired pointer values in pointer atomics are data, not accesses. */
+        count = std::strncmp (name, "__atomic_compare_exchange_",
+                                           26) == 0 ? 2 : 1;
+      }
     if (!size || !gimple_call_num_args (call))
       return;
-
-    /* compare_exchange also reads and, on failure, writes *expected.
-       Desired pointer values in pointer atomics are data, not accesses. */
-    unsigned int count = std::strncmp (name, "__atomic_compare_exchange_",
-                                       26) == 0 ? 2 : 1;
     for (unsigned int i = 0; i < count; ++i)
       {
         tree arg = gimple_call_arg (call, i);
