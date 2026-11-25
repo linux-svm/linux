@@ -73,11 +73,11 @@ documentation, or deleted if it has served its purpose.
    page_table_check
    remap_file_pages
    split_page_table_lock
-   swmmu
-   swmmu-quick-start
-   swmmu-gcc-plugin
-   swmmu-kselftest-build
-   swmmu-rootfs
+   svm
+   svm-quick-start
+   svm-gcc-plugin
+   svm-kselftest-build
+   svm-rootfs
    transhuge
    unevictable-lru
    vmalloced-kernel-stacks
