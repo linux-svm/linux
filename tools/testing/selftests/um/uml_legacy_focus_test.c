@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "../kselftest.h"
+#include "../nommu/nommu.h"
 #include "uml_test_helpers.h"
 
 #ifndef RNDADDENTROPY
@@ -368,19 +369,52 @@ static int check_stack_output(void)
 	return n == sizeof(output) && !memcmp(output, "Done\nChild\n", 11);
 }
 
-static void report(int ok, const char *name)
+static void report_clone(void)
 {
-	ksft_test_result(ok, "%s\n", name);
+	int clone_skip;
+
+	if (check_clone(&clone_skip)) {
+		if (clone_skip)
+			ksft_test_result_skip(
+				"clone(CLONE_NEWUTS) is not permitted in this guest\n");
+		else
+			ksft_test_result_pass("clone(CLONE_NEWUTS) isolates child hostname\n");
+	} else {
+		ksft_test_result_fail("clone(CLONE_NEWUTS) isolates child hostname\n");
+	}
+}
+
+static int check_pipe_transfer(char *program)
+{
+	int pipefd[2], status, ok;
+	char buffer[8], descriptor[16];
+	char *const args[] = { program, "--pipe-child", descriptor, NULL };
+	pid_t child;
+
+	if (pipe(pipefd))
+		return 0;
+	snprintf(descriptor, sizeof(descriptor), "%d", pipefd[1]);
+	if (is_nommu()) {
+		if (posix_spawn(&child, "/proc/self/exe", NULL, NULL, args, environ))
+			child = -1;
+	} else {
+		child = fork();
+		if (!child) {
+			close(pipefd[0]);
+			_exit(write(pipefd[1], "tap", 3) == 3 ? 0 : 1);
+		}
+	}
+	close(pipefd[1]);
+	ok = child > 0 && read(pipefd[0], buffer, 3) == 3 &&
+		!memcmp(buffer, "tap", 3);
+	close(pipefd[0]);
+	if (child <= 0 || waitpid(child, &status, 0) != child)
+		return 0;
+	return ok && WIFEXITED(status) && !WEXITSTATUS(status);
 }
 
 int main(int argc, char **argv)
 {
-	int pipefd[2];
-	char buffer[8] = {};
-	pid_t child;
-	int status;
-	int clone_skip;
-
 	/* The child process validates constructor and destructor ordering. */
 	if (argc == 3 && !strcmp(argv[1], "--array-child")) {
 		fini_probe_fd = atoi(argv[2]);
@@ -396,53 +430,26 @@ int main(int argc, char **argv)
 	ksft_print_header();
 	ksft_set_plan(11);
 	ksft_print_msg("process creation: %s\n", is_nommu() ? "NOMMU spawn/exec" : "MMU fork");
-	if (check_clone(&clone_skip)) {
-		if (clone_skip)
-			ksft_test_result_skip(
-				"clone(CLONE_NEWUTS) is not permitted in this guest\n");
-		else
-			ksft_test_result_pass("clone(CLONE_NEWUTS) isolates child hostname\n");
-	} else {
-		ksft_test_result_fail("clone(CLONE_NEWUTS) isolates child hostname\n");
-	}
-	report(check_vfork_exec("/proc/self/exe"),
-	       "ctest repeated vfork/exec and nested children are reaped");
-	report(check_file_io(), "ctest file create, fsync, reopen, read, and cleanup succeed");
-	report(check_pthread(), "futex/pthread workers share state and join with return value");
-	report(check_pthread_cancel(), "pthread asynchronous cancellation completes and joins");
-	report(check_proc_status(), "procfs exposes the current process status");
-	report(check_stack() && check_stack_output(),
-	       "stack storage and legacy stackp output are valid");
-	report(check_locale(), "locale smoke reports getpid and strerror in the C locale");
-	report(check_init_array("/proc/self/exe"),
-	       "init_array constructor and fini_array destructor run");
-	report(check_entropy_ioctl(),
-	       "entropy ioctl succeeds or reports expected privilege denial");
-	if (pipe(pipefd)) {
-		report(0, "ctest pipe transfers data across parent and child");
-	} else {
-		char descriptor[16];
-		char *const args[] = { argv[0], "--pipe-child", descriptor, NULL };
-
-		snprintf(descriptor, sizeof(descriptor), "%d", pipefd[1]);
-		if (is_nommu()) {
-			if (posix_spawn(&child, "/proc/self/exe", NULL, NULL, args, environ))
-				child = -1;
-		} else {
-			child = fork();
-			if (!child) {
-				close(pipefd[0]);
-				_exit(write(pipefd[1], "tap", 3) == 3 ? 0 : 1);
-			}
-		}
-		close(pipefd[1]);
-		if (child > 0 && read(pipefd[0], buffer, 3) == 3 &&
-		    waitpid(child, &status, 0) == child && WIFEXITED(status) &&
-		    !WEXITSTATUS(status) && !memcmp(buffer, "tap", 3))
-			report(1, "ctest pipe transfers data across parent and child");
-		else
-			report(0, "ctest pipe transfers data across parent and child");
-		close(pipefd[0]);
-	}
+	ksft_time_case(report_clone());
+	timed_result(check_vfork_exec("/proc/self/exe"),
+		     "ctest repeated vfork/exec and nested children are reaped\n");
+	timed_result(check_file_io(),
+		     "ctest file create, fsync, reopen, read, and cleanup succeed\n");
+	timed_result(check_pthread(),
+		     "futex/pthread workers share state and join with return value\n");
+	timed_result(check_pthread_cancel(),
+		     "pthread asynchronous cancellation completes and joins\n");
+	timed_result(check_proc_status(),
+		     "procfs exposes the current process status\n");
+	timed_result(check_stack() && check_stack_output(),
+		     "stack storage and legacy stackp output are valid\n");
+	timed_result(check_locale(),
+		     "locale smoke reports getpid and strerror in the C locale\n");
+	timed_result(check_init_array("/proc/self/exe"),
+		     "init_array constructor and fini_array destructor run\n");
+	timed_result(check_entropy_ioctl(),
+		     "entropy ioctl succeeds or reports expected privilege denial\n");
+	timed_result(check_pipe_transfer(argv[0]),
+		     "ctest pipe transfers data across parent and child\n");
 	ksft_finished();
 }
