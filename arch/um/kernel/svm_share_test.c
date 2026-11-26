@@ -15,6 +15,7 @@
 #include <asm/svm_table.h>
 #include <nommu-svm.h>
 #include "../../../mm/internal.h"
+#include "svm_region_cow_test.h"
 #ifdef CONFIG_FUTEX
 #include "../../../kernel/futex/futex.h"
 #endif
@@ -371,6 +372,8 @@ static void uml_svm_share_draft_oom_test(struct kunit *test)
 	u32 replacement = 0xaabbccdd;
 	bool injected;
 	int ret;
+
+	KUNIT_ASSERT_EQ(test, uml_svm_test_enable_region_cow(test), 0);
 
 	if (current->mm) {
 		kunit_skip(test, "requires a kernel thread without an mm");

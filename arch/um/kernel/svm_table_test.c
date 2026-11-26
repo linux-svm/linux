@@ -22,6 +22,7 @@
 #include <os.h>
 
 #include "../../../mm/internal.h"
+#include "svm_region_cow_test.h"
 
 static void uml_svm_mm_table_test(struct kunit *test)
 {
@@ -1084,6 +1085,8 @@ out_parent:
 
 static void uml_svm_cow_split_test(struct kunit *test)
 {
+	KUNIT_ASSERT_EQ(test, uml_svm_test_enable_region_cow(test), 0);
+
 	if (current->mm) {
 		kunit_skip(test, "test requires a kernel thread without an mm");
 		return;
@@ -1101,6 +1104,8 @@ static void uml_svm_fork_cow_test(struct kunit *test)
 	u32 replacement = 0xaabbccdd, value;
 	long allocated, moved_result;
 	int ret;
+
+	KUNIT_ASSERT_EQ(test, uml_svm_test_enable_region_cow(test), 0);
 
 	if (current->mm) {
 		kunit_skip(test, "test requires a kernel thread without an mm");
@@ -1394,6 +1399,8 @@ static void uml_svm_cow_presplit_stats_test(struct kunit *test)
 	u32 replacement = 42;
 	int ret;
 
+	KUNIT_ASSERT_EQ(test, uml_svm_test_enable_region_cow(test), 0);
+
 	if (current->mm) {
 		kunit_skip(test, "requires a kernel thread without an mm");
 		return;
@@ -1465,6 +1472,8 @@ static void uml_svm_cow_rollback_stats_test(struct kunit *test)
 	unsigned long first, second;
 	int ret;
 
+	KUNIT_ASSERT_EQ(test, uml_svm_test_enable_region_cow(test), 0);
+
 	if (current->mm) {
 		kunit_skip(test, "requires a kernel thread without an mm");
 		return;
@@ -1526,6 +1535,8 @@ static void uml_svm_cow_checkpoint_stats_test(struct kunit *test)
 	unsigned long first, second;
 	u32 replacement = 42;
 	int ret;
+
+	KUNIT_ASSERT_EQ(test, uml_svm_test_enable_region_cow(test), 0);
 
 	if (current->mm) {
 		kunit_skip(test, "requires a kernel thread without an mm");
