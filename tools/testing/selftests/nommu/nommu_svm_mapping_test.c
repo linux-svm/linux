@@ -9,6 +9,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifndef MADV_WIPEONFORK
+#include <asm/mman.h>
+#endif
+
 #include "../kselftest_time.h"
 #include "nommu.h"
 
