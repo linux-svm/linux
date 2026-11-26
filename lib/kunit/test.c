@@ -11,6 +11,7 @@
 #include <kunit/test-bug.h>
 #include <kunit/attributes.h>
 #include <linux/kernel.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
@@ -577,6 +578,7 @@ static void kunit_run_case_catch_errors(struct kunit_suite *suite,
 {
 	struct kunit_try_catch_context context;
 	struct kunit_try_catch *try_catch;
+	u64 start = ktime_get_ns();
 
 	try_catch = &test->try_catch;
 
@@ -597,6 +599,8 @@ static void kunit_run_case_catch_errors(struct kunit_suite *suite,
 			     kunit_catch_run_case_cleanup,
 			     kunit_test_timeout(suite, test_case));
 	kunit_try_catch_run(try_catch, &context);
+
+	kunit_info(test, "case duration: %llu ns", ktime_get_ns() - start);
 
 	/* Propagate the parameter result to the test case. */
 	if (test->status == KUNIT_FAILURE)

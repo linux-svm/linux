@@ -680,6 +680,43 @@ class KUnitJsonTest(unittest.TestCase):
 			{'name': 'example_skip_test', 'status': 'SKIP'},
 			result["sub_groups"][1]["test_cases"][1])
 
+	def test_case_duration_json(self):
+		case = kunit_parser.Test()
+		case.name = 'duration_test'
+		case.status = kunit_parser.TestStatus.SUCCESS
+		case.log = ['# duration_test: case duration: 250000000 ns']
+		suite = kunit_parser.Test()
+		suite.name = 'duration_suite'
+		suite.subtests = [case]
+		suite.counts.passed = 1
+
+		result = json.loads(kunit_json.get_json_result(
+			test=suite, metadata=kunit_json.Metadata()))
+		self.assertEqual(
+			{'name': 'duration_test', 'status': 'PASS', 'duration': 0.25},
+			result['test_cases'][0])
+
+	def test_first_nested_case_duration_json(self):
+		first = kunit_parser.Test()
+		first.name = 'first case'
+		first.status = kunit_parser.TestStatus.SUCCESS
+		second = kunit_parser.Test()
+		second.name = 'second case'
+		second.status = kunit_parser.TestStatus.SUCCESS
+		group = kunit_parser.Test()
+		group.name = 'parameterized_test'
+		group.log = ['# parameterized_test: case duration: 125000000 ns']
+		group.subtests = [first, second]
+		suite = kunit_parser.Test()
+		suite.name = 'suite'
+		suite.subtests = [group]
+
+		result = json.loads(kunit_json.get_json_result(
+			test=suite, metadata=kunit_json.Metadata()))
+		cases = result['sub_groups'][0]['test_cases']
+		self.assertEqual(0.125, cases[0]['duration'])
+		self.assertNotIn('duration', cases[1])
+
 	def test_no_tests_json(self):
 		result = self._json_for('test_is_test_passed-no_tests_run_with_header.log')
 		self.assertEqual(0, len(result['sub_groups']))

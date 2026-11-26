@@ -8,6 +8,7 @@
 
 from dataclasses import dataclass
 import json
+import re
 from typing import Any, Dict
 
 from kunit_parser import Test, TestStatus
@@ -27,17 +28,30 @@ _status_map: Dict[TestStatus, str] = {
 	TestStatus.TEST_CRASHED: "ERROR",
 }
 
-def _get_group_json(test: Test, common_fields: JsonObj) -> JsonObj:
+def _get_group_json(test: Test, common_fields: JsonObj,
+		first_duration: float = None) -> JsonObj:
 	sub_groups = []  # List[JsonObj]
 	test_cases = []  # List[JsonObj]
+	first_child_duration = _get_duration(test)
+	if first_child_duration is None:
+		first_child_duration = first_duration
 
 	for subtest in test.subtests:
 		if subtest.subtests:
-			sub_group = _get_group_json(subtest, common_fields)
+			sub_group = _get_group_json(subtest, common_fields,
+						   first_child_duration)
 			sub_groups.append(sub_group)
+			first_child_duration = None
 			continue
 		status = _status_map.get(subtest.status, "FAIL")
-		test_cases.append({"name": subtest.name, "status": status})
+		case = {"name": subtest.name, "status": status}
+		duration = _get_duration(subtest)
+		if duration is None:
+			duration = first_child_duration
+		if duration is not None:
+			case["duration"] = duration
+		test_cases.append(case)
+		first_child_duration = None
 
 	test_counts = test.counts
 	counts_json = {
@@ -56,6 +70,13 @@ def _get_group_json(test: Test, common_fields: JsonObj) -> JsonObj:
 	}
 	test_group.update(common_fields)
 	return test_group
+
+def _get_duration(test: Test) -> float:
+	for line in test.log:
+		match = re.fullmatch(r"\s*# .*: case duration: (\d+) ns\s*", line)
+		if match:
+			return int(match[1]) / 1_000_000_000
+	return None
 
 def get_json_result(test: Test, metadata: Metadata) -> str:
 	common_fields = {
