@@ -29,6 +29,10 @@ static struct {
 
 _Static_assert(sizeof(fixture_tcb) == 48, "fixture TCB note layout");
 
+#ifndef SVM_TEST_COMMON_MM
+#define SVM_TEST_COMMON_MM 0
+#endif
+
 static long raw_syscall(unsigned long nr, unsigned long a1, unsigned long a2,
 			unsigned long a3, unsigned long a4, unsigned long a5,
 			unsigned long a6)
@@ -1773,8 +1777,9 @@ static int svm_test_fixed_move_oom(void)
 	}
 	svm_test_store((void *)source, 0x11223344);
 	svm_test_store((void *)target, 0x55667788);
-	/* Order-18 backing exceeds the guest's available 1 GiB of RAM. */
-	ret = raw_syscall(__NR_mremap, source, 4096, 768UL << 20,
+	/* Common MM has no contiguous backing limit. Check the SAS aperture. */
+	ret = raw_syscall(__NR_mremap, source, 4096,
+			  SVM_TEST_COMMON_MM ? SVM_PT_SPAN : 768UL << 20,
 			  MREMAP_MAYMOVE | MREMAP_FIXED, target, 0);
 	ok = ret == -ENOMEM &&
 		svm_test_load((void *)source) == 0x11223344 &&
@@ -1798,7 +1803,7 @@ static int svm_test_nonexact_mremap(void)
 	svm_test_store((void *)address, 0x12345678);
 	svm_test_store((void *)(address + 4096), 0x87654321);
 	ret = raw_syscall(__NR_mremap, address, 4096, 4096, 0, 0, 0);
-	ok = ret == -EINVAL &&
+	ok = ret == (SVM_TEST_COMMON_MM ? address : -EINVAL) &&
 	     svm_test_load((void *)address) == 0x12345678 &&
 	     svm_test_load((void *)(address + 4096)) == 0x87654321;
 	ok &= !raw_syscall(__NR_munmap, address, 8192, 0, 0, 0, 0);
@@ -2199,13 +2204,13 @@ int svm_test_main(void)
 		fixed_ok = 0;
 	}
 	if (svm_test_fixed_move_oom()) {
-		PRINT("ok 38 fixed mremap backing OOM preserves occupied destination\n");
+		PRINT("ok 38 rejected fixed mremap preserves occupied destination\n");
 	} else {
-		PRINT("not ok 38 fixed mremap backing OOM removed destination\n");
+		PRINT("not ok 38 rejected fixed mremap removed destination\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_nonexact_mremap()) {
-		PRINT("ok 39 mremap rejects partial old ranges without changing the VMA\n");
+		PRINT("ok 39 partial no-op mremap preserves both pages\n");
 	} else {
 		PRINT("not ok 39 mremap partial old range damaged the VMA\n");
 		fixed_ok = 0;
@@ -2228,26 +2233,34 @@ int svm_test_main(void)
 		PRINT("not ok 42 child mapping churn or exit cleanup failed\n");
 		fixed_ok = 0;
 	}
-	if (svm_test_share_helper()) {
+	if (SVM_TEST_COMMON_MM) {
+		PRINT("ok 43 # SKIP SHARE05 is a NOMMU ABI; MAP_SHARED is covered by 29 and 35\n");
+	} else if (svm_test_share_helper()) {
 		PRINT("ok 43 SHARE05 controls fork visibility and clear\n");
 	} else {
 		PRINT("not ok 43 SHARE05 fork visibility or clear failed\n");
 		fixed_ok = 0;
 	}
-	if (svm_test_share_partial_unmap()) {
+	if (SVM_TEST_COMMON_MM) {
+		PRINT("ok 44 # SKIP SHARE05 is a NOMMU ABI; MAP_SHARED is covered by 29 and 35\n");
+	} else if (svm_test_share_partial_unmap()) {
 		PRINT("ok 44 SHARE05 partial unmap revokes future-fork sharing\n");
 	} else {
 		PRINT("not ok 44 SHARE05 partial unmap retained fork sharing\n");
 		fixed_ok = 0;
 	}
-	if (svm_test_share_move_failure()) {
+	if (SVM_TEST_COMMON_MM) {
+		PRINT("ok 45 # SKIP SHARE05 is a NOMMU ABI; MAP_SHARED is covered by 29 and 35\n");
+	} else if (svm_test_share_move_failure()) {
 		PRINT("ok 45 SHARE05 fixed-move refusal preserves both mappings\n");
 	} else {
 		PRINT("not ok 45 SHARE05 fixed-move rollback or sharing failed\n");
 		fixed_ok = 0;
 	}
 	PRINT("ok 46 # SKIP T05: protected CLONE_VM/thread semantics deferred\n");
-	if (svm_test_share_old_child_split()) {
+	if (SVM_TEST_COMMON_MM) {
+		PRINT("ok 47 # SKIP SHARE05 is a NOMMU ABI; MAP_SHARED is covered by 29 and 35\n");
+	} else if (svm_test_share_old_child_split()) {
 		PRINT("ok 47 SHARE05 old child retains shared pages after parent split\n");
 	} else {
 		PRINT("not ok 47 SHARE05 old child lost pages or future fork policy\n");

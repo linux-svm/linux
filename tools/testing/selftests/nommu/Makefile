@@ -24,7 +24,7 @@ $(OUTPUT)/nommu_svm_access.o: nommu_svm_access.c nommu_svm_user.h $(SVM_PLUGIN)
 	$(CC) $(SVM_CFLAGS) -fplugin=$(SVM_PLUGIN) -c $< -o $@
 
 $(OUTPUT)/nommu_svm_runtime.o: nommu_svm_runtime.c nommu_svm_user.h
-	$(CC) $(SVM_CFLAGS) -c $< -o $@
+	$(CC) $(SVM_CFLAGS) $(if $(filter 1,$(SVM_SELFTEST_COMMON_MM)),-DSVM_TEST_COMMON_MM=1) -c $< -o $@
 
 $(OUTPUT)/nommu_svm_start.o: nommu_svm_start.S
 	$(CC) -fPIE $(if $(filter 1,$(SVM_SELFTEST_INIT)),-DSVM_TEST_INIT) -c $< -o $@
