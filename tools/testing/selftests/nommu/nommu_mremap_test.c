@@ -346,11 +346,11 @@ int main(int argc, char **argv)
 	ksft_print_header();
 	ksft_set_plan(ARRAY_SIZE(mremap_cases) + 2);
 
-	munmap_shrink_test();
-	mremap_shrink_test();
+	ksft_time_case(munmap_shrink_test());
+	ksft_time_case(mremap_shrink_test());
 
 	for (i = 0; i < (int)ARRAY_SIZE(mremap_cases); i++)
-		run_mremap_test(&mremap_cases[i]);
+		ksft_time_case(run_mremap_test(&mremap_cases[i]));
 
 	ksft_finished();
 }
