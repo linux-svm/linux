@@ -6,6 +6,7 @@
  */
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/mman.h>
 
 #include "nommu_svm_user.h"
 
@@ -125,6 +126,28 @@ static int leg_h_global_pointer_load_store(void)
 		global_data_u32 == 0x66666666;
 }
 
+#ifdef __x86_64__
+static int leg_i_asm_memory_operand(void)
+{
+	unsigned int *logical, *physical, *address, value;
+	int ok;
+
+	logical = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (logical == MAP_FAILED)
+		return 0;
+	*logical = 35;
+	physical = sv_virt2phys(logical, sizeof(*logical));
+	/* LEA takes the logical address; ADD and MOV access the word. */
+	asm ("leaq %1,%0" : "=r" (address) : "m" (*logical));
+	asm volatile ("addl $7,%0" : "+m" (*physical) : : "cc");
+	asm ("movl %1,%0" : "=r" (value) : "m" (*physical));
+	ok = address == logical && physical != logical && value == 42 &&
+	     *logical == 42;
+	return !munmap(logical, 4096) && ok;
+}
+#endif
+
 int svm_test_pointer_identity(void)
 {
 	failures = 0;
@@ -144,6 +167,10 @@ int svm_test_pointer_identity(void)
 		fail_leg('g');
 	if (!leg_h_global_pointer_load_store())
 		fail_leg('h');
+#ifdef __x86_64__
+	if (!leg_i_asm_memory_operand())
+		fail_leg('i');
+#endif
 
 	return failures != 0;
 }
