@@ -25,7 +25,7 @@
 static struct execmem_info *execmem_info __ro_after_init;
 static struct execmem_info default_execmem_info __ro_after_init;
 
-#ifdef CONFIG_MMU
+#ifdef CONFIG_MMU_VMALLOC
 static void *execmem_vmalloc(struct execmem_range *range, size_t size,
 			     pgprot_t pgprot, unsigned long vm_flags)
 {
@@ -85,7 +85,7 @@ static void *execmem_vmalloc(struct execmem_range *range, size_t size,
 {
 	return vmalloc(size);
 }
-#endif /* CONFIG_MMU */
+#endif /* CONFIG_MMU_VMALLOC */
 
 #ifdef CONFIG_ARCH_HAS_EXECMEM_ROX
 struct execmem_cache {

@@ -178,7 +178,7 @@ void execmem_free(void *ptr);
 
 DEFINE_FREE(execmem, void *, if (_T) execmem_free(_T));
 
-#ifdef CONFIG_MMU
+#ifdef CONFIG_MMU_VMALLOC
 /**
  * execmem_vmap - create virtual mapping for EXECMEM_MODULE_DATA memory
  * @size: size of the virtual mapping in bytes

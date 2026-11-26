@@ -284,7 +284,7 @@ config PER_VMA_LOCK_STATS
 config MEM_ALLOC_PROFILING
 	bool "Enable memory allocation profiling"
 	default n
-	depends on MMU
+	depends on MMU_VMALLOC
 	depends on PROC_FS
 	select CODE_TAGGING
 	select PAGE_EXTENSION
