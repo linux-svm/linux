@@ -403,15 +403,6 @@ int vms_gather_munmap_vmas(struct vma_munmap_struct *vms,
 void reattach_vmas(struct ma_state *mas_detach);
 void vms_complete_munmap_vmas(struct vma_munmap_struct *vms,
 			     struct ma_state *mas_detach);
-int vma_split_range(struct vma_iterator *vmi, struct vm_area_struct *vma,
-		    unsigned long addr, bool new_below);
-int vma_split_dup(struct vm_area_struct *vma, struct vm_area_struct *new);
-void vma_split_prepare(struct vma_prepare *vp, struct vm_area_struct *vma,
-		       struct vm_area_struct *new, unsigned long addr,
-		       bool new_below);
-void vma_split_complete(struct vma_prepare *vp, struct vma_iterator *vmi,
-			struct vm_area_struct *vma, struct vm_area_struct *new,
-			bool new_below);
 
 static inline void __vma_set_range(struct vm_area_struct *vma,
 				   unsigned long start, unsigned long end)

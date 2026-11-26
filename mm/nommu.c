@@ -1223,7 +1223,7 @@ void vma_shrink_complete(struct vma_prepare *vp, struct vma_iterator *vmi,
 }
 
 /* NOMMU backing regions around the shared VMA split transaction. */
-int vma_split_dup(struct vm_area_struct *vma, struct vm_area_struct *new)
+static int vma_split_dup(struct vm_area_struct *vma, struct vm_area_struct *new)
 {
 	struct vm_region *region;
 
@@ -1252,7 +1252,7 @@ int vma_split_dup(struct vm_area_struct *vma, struct vm_area_struct *new)
 	return 0;
 }
 
-void vma_split_prepare(struct vma_prepare *vp, struct vm_area_struct *vma,
+static void vma_split_prepare(struct vma_prepare *vp, struct vm_area_struct *vma,
 		       struct vm_area_struct *new, unsigned long addr,
 		       bool new_below)
 {
@@ -1265,7 +1265,7 @@ void vma_split_prepare(struct vma_prepare *vp, struct vm_area_struct *vma,
 	delete_nommu_region(vma->vm_region);
 }
 
-void vma_split_complete(struct vma_prepare *vp, struct vma_iterator *vmi,
+static void vma_split_complete(struct vma_prepare *vp, struct vma_iterator *vmi,
 			struct vm_area_struct *vma, struct vm_area_struct *new,
 			bool new_below)
 {
@@ -1298,6 +1298,75 @@ void vma_split_complete(struct vma_prepare *vp, struct vma_iterator *vmi,
 	mm->map_count++;
 }
 
+/**
+ * nommu_split_range() - Split a VMA around an address
+ * @vmi: The VMA iterator, positioned at @vma
+ * @vma: The original VMA
+ * @addr: The split boundary, strictly within @vma
+ * @new_below: Allocate the lower VMA rather than the upper one
+ *
+ * The caller checks mapping limits and whether the VMA may be split.
+ * All fallible preparation precedes ->open() and changes to the original VMA.
+ * On success the iterator points to the original VMA.
+ *
+ * Return: 0 on success, a negative errno on failure.
+ */
+static int nommu_split_range(struct vma_iterator *vmi, struct vm_area_struct *vma,
+		    unsigned long addr, bool new_below)
+{
+	struct vma_prepare vp;
+	struct vm_area_struct *new;
+	int err = -ENOMEM;
+
+	new = vm_area_dup(vma);
+	if (!new)
+		return -ENOMEM;
+
+	if (new_below) {
+		new->vm_end = addr;
+	} else {
+		new->vm_start = addr;
+		vma_add_pgoff(new, linear_page_delta(vma, addr));
+	}
+
+	vma_iter_config(vmi, new->vm_start, new->vm_end);
+	if (vma_iter_prealloc(vmi, new))
+		goto out_free_vma;
+
+	err = vma_split_dup(vma, new);
+	if (err)
+		goto out_free_vmi;
+
+	if (new->vm_file)
+		get_file(new->vm_file);
+	if (new->vm_ops && new->vm_ops->open)
+		new->vm_ops->open(new);
+
+	vma_start_write(vma);
+	vma_start_write(new);
+	vma_split_prepare(&vp, vma, new, addr, new_below);
+
+	if (new_below) {
+		vma->vm_start = addr;
+		vma_add_pgoff(vma, linear_page_delta(new, addr));
+	} else {
+		vma->vm_end = addr;
+	}
+
+	vma_split_complete(&vp, vmi, vma, new, new_below);
+	if (new_below)
+		vma_next(vmi);
+	else
+		vma_prev(vmi);
+	return 0;
+
+out_free_vmi:
+	vma_iter_free(vmi);
+out_free_vma:
+	vm_area_free(new);
+	return err;
+}
+
 /*
  * Split exclusive anonymous backing, or retain backing shared by other VMAs.
  * Native NOMMU file mappings retain their existing split restriction.
@@ -1315,7 +1384,7 @@ int __split_vma(struct vma_iterator *vmi, struct vm_area_struct *vma,
 		if (ret)
 			return ret;
 	}
-	return vma_split_range(vmi, vma, addr, new_below);
+	return nommu_split_range(vmi, vma, addr, new_below);
 }
 
 static int split_vma(struct vma_iterator *vmi, struct vm_area_struct *vma,

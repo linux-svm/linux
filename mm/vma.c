@@ -522,46 +522,6 @@ static int check_split(struct vm_area_struct *vma, unsigned long addr)
 	return vma->vm_ops->may_split(vma, addr);
 }
 
-/* MMU resources and rmap updates around the shared split transaction. */
-int vma_split_dup(struct vm_area_struct *vma, struct vm_area_struct *new)
-{
-	int err;
-
-	err = vma_dup_policy(vma, new);
-	if (err)
-		return err;
-
-	err = anon_vma_clone(new, vma, VMA_OP_SPLIT);
-	if (err)
-		mpol_put(vma_policy(new));
-	return err;
-}
-
-void vma_split_prepare(struct vma_prepare *vp, struct vm_area_struct *vma,
-		       struct vm_area_struct *new, unsigned long addr,
-		       bool new_below)
-{
-	init_vma_prep(vp, vma);
-	vp->insert = new;
-	vp->file_pgoff_unchanged = !new_below;
-	vp->anon_pgoff_unchanged = !new_below;
-	vma_prepare(vp);
-
-	/* Drop huge pages and shared page tables straddling the boundary. */
-	vma_adjust_trans_huge(vma, vma->vm_start, addr, NULL);
-	if (vma_is_hugetlb(vma))
-		hugetlb_split(vma, addr);
-}
-
-void vma_split_complete(struct vma_prepare *vp, struct vma_iterator *vmi,
-			struct vm_area_struct *vma, struct vm_area_struct *new,
-			bool new_below)
-{
-	vma_complete(vp, vmi, vma->vm_mm);
-	validate_mm(vma->vm_mm);
-
-}
-
 /*
  * __split_vma() bypasses sysctl_max_map_count checking.  We use this where it
  * has already been checked or doesn't make sense to fail.
