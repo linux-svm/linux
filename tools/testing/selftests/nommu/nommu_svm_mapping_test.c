@@ -350,6 +350,17 @@ static int overlap_expand_keeps_neighbor(void)
 		munmap(expanded, page_size * 2);
 		return 0;
 	}
+	if (ok && !nommu) {
+		expanded = mremap(head, page_size, page_size * 2, MREMAP_MAYMOVE);
+		if (expanded != MAP_FAILED) {
+			ok = expanded != head && expanded[0] == 1234 &&
+				expanded[page_size / sizeof(*expanded)] == 0 &&
+				*(uint64_t *)((char *)large + page_size) == UINT64_C(0xfeedface);
+			ok = !munmap(expanded, page_size * 2) && ok;
+			return !munmap((char *)large + page_size, page_size * 3) && ok;
+		}
+		ok = 0;
+	}
 	if (munmap(head, page_size))
 		ok = 0;
 	return !munmap((char *)large + page_size, page_size * 3) && ok;
