@@ -137,12 +137,23 @@ static int expect_handler(enum fault_kind kind, int signal, int code,
 		handler_probe(kind, signal, pipefd[1]);
 	}
 	close(pipefd[1]);
-	count = read(pipefd[0], &report, sizeof(report));
+	do {
+		count = read(pipefd[0], &report, sizeof(report));
+	} while (count < 0 && errno == EINTR);
+	if (count < 0)
+		ksft_print_msg("reading signal report: %s\n", strerror(errno));
 	close(pipefd[0]);
-	if (waitpid(child, &status, 0) != child ||
-	    !WIFEXITED(status) || WEXITSTATUS(status) ||
-	    count != sizeof(report))
+	while (waitpid(child, &status, 0) < 0) {
+		if (errno == EINTR)
+			continue;
+		ksft_print_msg("waiting for signal probe: %s\n", strerror(errno));
 		return 0;
+	}
+	if (!WIFEXITED(status) || WEXITSTATUS(status) || count != sizeof(report)) {
+		ksft_print_msg("signal probe wait status=%#x, report bytes=%zd/%zu\n",
+			       status, count, sizeof(report));
+		return 0;
+	}
 	if (report.signal != signal || (code && report.code != code) ||
 	    (address_is_null && report.address)) {
 		ksft_print_msg("signal=%d code=%d address=%#lx\n",
