@@ -39,6 +39,8 @@ int main(void)
 	if (ok) {
 		elapsed = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000000ULL +
 			end.tv_nsec - start.tv_nsec;
+		ksft_print_msg("duration_ns %u %llu\n", ksft_test_num(),
+			       (unsigned long long)elapsed);
 		ksft_print_msg("raw_getpid iterations=%lu elapsed_ns=%llu average_ns=%llu\n",
 			       iterations, (unsigned long long)elapsed,
 			       (unsigned long long)(elapsed / iterations));

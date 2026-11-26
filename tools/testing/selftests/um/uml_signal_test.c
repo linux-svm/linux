@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "../kselftest.h"
+#include "../nommu/nommu.h"
 #include "uml_test_helpers.h"
 
 #ifndef __x86_64__
@@ -50,8 +51,8 @@ static void signal_handler(int signal, siginfo_t *info, void *context)
 	};
 
 	(void)context;
-	if (report_fd >= 0)
-		(void)write(report_fd, &report, sizeof(report));
+	if (report_fd >= 0 && write(report_fd, &report, sizeof(report)) != sizeof(report))
+		_exit(1);
 	_exit(0);
 }
 
@@ -271,25 +272,25 @@ int main(int argc, char **argv)
 	ksft_print_header();
 	ksft_set_plan(7);
 	ksft_print_msg("process creation: %s\n", is_nommu() ? "NOMMU spawn/exec" : "MMU fork");
-	ksft_test_result(expect_default(FAULT_RAISE, SIGSEGV),
+	timed_result(expect_default(FAULT_RAISE, SIGSEGV),
 			 "raised SIGSEGV uses the default disposition\n");
-	ksft_test_result(expect_handler(FAULT_RAISE, SIGSEGV, 0, 0),
+	timed_result(expect_handler(FAULT_RAISE, SIGSEGV, 0, 0),
 			 "SA_SIGINFO handler receives raised SIGSEGV\n");
 	if (zpoline)
 		ksft_test_result_skip("zpoline trampoline makes page zero readable\n");
 	else
-		ksft_test_result(expect_handler(FAULT_NULL_READ, SIGSEGV,
+		timed_result(expect_handler(FAULT_NULL_READ, SIGSEGV,
 						SEGV_MAPERR, 1),
 				 "NULL read reports SIGSEGV, SEGV_MAPERR and address zero\n");
-	ksft_test_result(expect_handler(FAULT_NULL_WRITE, SIGSEGV,
+	timed_result(expect_handler(FAULT_NULL_WRITE, SIGSEGV,
 					SEGV_MAPERR, 1),
 			 "NULL write reports SIGSEGV, SEGV_MAPERR and address zero\n");
-	ksft_test_result(expect_handler(FAULT_DIVIDE, SIGFPE, FPE_INTDIV, 0),
+	timed_result(expect_handler(FAULT_DIVIDE, SIGFPE, FPE_INTDIV, 0),
 			 "integer divide by zero reports SIGFPE and FPE_INTDIV\n");
 	if (is_nommu())
 		ksft_test_result_skip("MMU page-table NX enforcement only\n");
 	else
-		ksft_test_result(expect_handler(FAULT_NX, SIGSEGV, SEGV_ACCERR, 0),
+		timed_result(expect_handler(FAULT_NX, SIGSEGV, SEGV_ACCERR, 0),
 				 "instruction fetch from an NX mapping reports SEGV_ACCERR\n");
 	{
 		unsigned int a, b, c, d;
@@ -297,7 +298,7 @@ int main(int argc, char **argv)
 		if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_OSXSAVE))
 			ksft_test_result_skip("XSTATE regset requires OSXSAVE\n");
 		else
-			ksft_test_result(ptrace_xstate_metadata(),
+			timed_result(ptrace_xstate_metadata(),
 				 "ptrace XSTATE metadata is valid and stable across signal return\n");
 	}
 	ksft_finished();
