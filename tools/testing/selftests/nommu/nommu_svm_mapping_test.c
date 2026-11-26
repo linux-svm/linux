@@ -4,8 +4,10 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../kselftest.h"
@@ -653,6 +655,48 @@ static int shared_anon_child_unmap_keeps_parent(void)
 	return !munmap(base, page_size) && ok;
 }
 
+static int mapped_buffer_libc(void)
+{
+	unsigned char *mapping = (unsigned char *)new_mapping(4);
+	size_t length = page_size / 2;
+	unsigned char *src, *dst;
+	size_t i;
+	int ok = 1;
+
+	if (mapping == MAP_FAILED)
+		return 0;
+	src = mapping + page_size - length / 2;
+	dst = src + 2 * page_size;
+	memset(src, 0x3d, length);
+	memset(src, 0xa7, length / 2);
+	memcpy(dst, src, length);
+	memmove(dst + 1, dst, length);
+
+	ok = dst[-1] == 0 && dst[0] == 0xa7 && dst[length + 1] == 0;
+	for (i = 0; ok && i < length; i++) {
+		unsigned char expected = i < length / 2 ? 0xa7 : 0x3d;
+
+		ok = src[i] == expected && dst[i + 1] == expected;
+	}
+	return !munmap(mapping, 4 * page_size) && ok;
+}
+
+#define timed_result(test, ...) do {					\
+	struct timespec start, end;					\
+	unsigned int test_num = ksft_test_num() + 1;\
+	int have_start = !clock_gettime(CLOCK_MONOTONIC, &start);		\
+	int passed = (test);						\
+	int have_end = !clock_gettime(CLOCK_MONOTONIC, &end);		\
+									\
+	ksft_test_result(passed, __VA_ARGS__);				\
+	if (have_start && have_end) {					\
+		long long ns = (end.tv_sec - start.tv_sec) * 1000000000LL; \
+									\
+		ns += end.tv_nsec - start.tv_nsec;			\
+		ksft_print_msg("duration_ns %u %lld\n", test_num, ns); \
+	}								\
+} while (0)
+
 int main(void)
 {
 	int i;
@@ -662,62 +706,64 @@ int main(void)
 	if (!page_size || nommu < 0)
 		ksft_exit_skip("page size or NOMMU status unavailable\n");
 	ksft_print_header();
-	ksft_set_plan(29);
-	ksft_test_result(shrink_preserves_data(), "mremap shrink preserves data\n");
-	ksft_test_result(middle_split_preserves_data(),
-			 "munmap middle split preserves both sides\n");
-	ksft_test_result(tail_trim_preserves_data(),
-			 "munmap tail trim preserves head\n");
-	ksft_test_result(expand_preserves_data(),
-			 "mremap expand preserves data and zero fills tail\n");
-	ksft_test_result(expand_then_trim_tail(),
-			 "mremap expand then munmap tail preserves head\n");
+	ksft_set_plan(30);
+	timed_result(shrink_preserves_data(), "mremap shrink preserves data\n");
+	timed_result(middle_split_preserves_data(),
+		     "munmap middle split preserves both sides\n");
+	timed_result(tail_trim_preserves_data(),
+		     "munmap tail trim preserves head\n");
+	timed_result(expand_preserves_data(),
+		     "mremap expand preserves data and zero fills tail\n");
+	timed_result(expand_then_trim_tail(),
+		     "mremap expand then munmap tail preserves head\n");
 	if (nommu)
-		ksft_test_result(reject_partial_old_range(),
-				 "mremap rejects partial old range without corruption\n");
+		timed_result(reject_partial_old_range(),
+			     "mremap rejects partial old range without corruption\n");
 	else
 		ksft_test_result_skip("partial old range is valid on MMU\n");
-	ksft_test_result(fixed_noreplace_keeps_existing_mapping(),
-			 "MAP_FIXED_NOREPLACE preserves occupied mapping\n");
-	ksft_test_result(occupied_hint_keeps_existing_mapping(),
-			 "occupied mmap hint preserves existing mapping\n");
-	ksft_test_result(read_only_mapping_is_zero_filled(),
-			 "read-only mmap starts zero filled\n");
-	ksft_test_result(prot_none_mapping_can_unmap(),
-			 "PROT_NONE mmap can be unmapped\n");
-	ksft_test_result(free_hint_reuses_hole(),
-			 "free mmap hint reuses a released hole\n");
-	ksft_test_result(fixed_mapping_uses_free_hole(),
-			 "MAP_FIXED uses a free hole without changing its neighbor\n");
-	ksft_test_result(overlap_expand_keeps_neighbor(),
-			 "overlapping mremap expansion preserves neighbor\n");
-	ksft_test_result(fork_isolates_mapping(), "fork isolates private mapping\n");
-	ksft_test_result(fork_after_head_trim(), "fork isolates head-trimmed mapping\n");
-	ksft_test_result(fork_child_unmap(), "fork child unmap keeps parent mapping\n");
-	ksft_test_result(fork_child_shrink(), "fork child shrink keeps parent mapping\n");
-	ksft_test_result(fork_child_grow_then_shrink(),
-			 "fork child grow and shrink keeps parent mapping\n");
-	ksft_test_result(child_exit_reclaims_mapping(),
-			 "child exit leaves parent mapping intact\n");
-	ksft_test_result(two_children_keep_parent_mapping(),
-			 "two children keep parent mapping intact\n");
-	ksft_test_result(concurrent_children_keep_parent_mapping(),
-			 "concurrent children keep parent mapping intact\n");
-	ksft_test_result(child_exit_reclaims_many_mappings(),
-			 "child exit reclaims multiple mappings\n");
-	ksft_test_result(shared_anon_fork_propagates_writes(),
-			 "shared anonymous fork propagates writes both ways\n");
-	ksft_test_result(shared_anon_mappings_are_independent(),
-			 "different-size shared anonymous mappings stay independent\n");
-	ksft_test_result(shared_anon_child_unmap_keeps_parent(),
-			 "child unmap leaves parent shared anonymous mapping intact\n");
+	timed_result(fixed_noreplace_keeps_existing_mapping(),
+		     "MAP_FIXED_NOREPLACE preserves occupied mapping\n");
+	timed_result(occupied_hint_keeps_existing_mapping(),
+		     "occupied mmap hint preserves existing mapping\n");
+	timed_result(read_only_mapping_is_zero_filled(),
+		     "read-only mmap starts zero filled\n");
+	timed_result(prot_none_mapping_can_unmap(),
+		     "PROT_NONE mmap can be unmapped\n");
+	timed_result(free_hint_reuses_hole(),
+		     "free mmap hint reuses a released hole\n");
+	timed_result(fixed_mapping_uses_free_hole(),
+		     "MAP_FIXED uses a free hole without changing its neighbor\n");
+	timed_result(overlap_expand_keeps_neighbor(),
+		     "overlapping mremap expansion preserves neighbor\n");
+	timed_result(fork_isolates_mapping(), "fork isolates private mapping\n");
+	timed_result(fork_after_head_trim(), "fork isolates head-trimmed mapping\n");
+	timed_result(fork_child_unmap(), "fork child unmap keeps parent mapping\n");
+	timed_result(fork_child_shrink(), "fork child shrink keeps parent mapping\n");
+	timed_result(fork_child_grow_then_shrink(),
+		     "fork child grow and shrink keeps parent mapping\n");
+	timed_result(child_exit_reclaims_mapping(),
+		     "child exit leaves parent mapping intact\n");
+	timed_result(two_children_keep_parent_mapping(),
+		     "two children keep parent mapping intact\n");
+	timed_result(concurrent_children_keep_parent_mapping(),
+		     "concurrent children keep parent mapping intact\n");
+	timed_result(child_exit_reclaims_many_mappings(),
+		     "child exit reclaims multiple mappings\n");
+	timed_result(shared_anon_fork_propagates_writes(),
+		     "shared anonymous fork propagates writes both ways\n");
+	timed_result(shared_anon_mappings_are_independent(),
+		     "different-size shared anonymous mappings stay independent\n");
+	timed_result(shared_anon_child_unmap_keeps_parent(),
+		     "child unmap leaves parent shared anonymous mapping intact\n");
 	for (i = 0; i < 2; i++)
-		ksft_test_result(fork_isolates_mapping(),
-				 "repeated fork keeps private mapping isolated (run %d)\n",
-				 i + 1);
-	ksft_test_result(mapped_buffer_roundtrip(0),
-			 "pipe read and write through mapped buffers\n");
-	ksft_test_result(mapped_buffer_roundtrip(1),
-			 "file read and write through mapped buffers\n");
+		timed_result(fork_isolates_mapping(),
+			     "repeated fork keeps private mapping isolated (run %d)\n",
+			     i + 1);
+	timed_result(mapped_buffer_roundtrip(0),
+		     "pipe read and write through mapped buffers\n");
+	timed_result(mapped_buffer_roundtrip(1),
+		     "file read and write through mapped buffers\n");
+	timed_result(mapped_buffer_libc(),
+		     "memset, memcpy and overlapping memmove cross page boundaries\n");
 	ksft_finished();
 }
