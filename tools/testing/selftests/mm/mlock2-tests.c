@@ -8,7 +8,7 @@
 #include <sys/time.h>
 #include <sys/resource.h>
 #include <stdbool.h>
-#include "kselftest.h"
+#include "../kselftest_time.h"
 #include "mlock2.h"
 
 struct vm_boundaries {
@@ -179,6 +179,7 @@ static int unlock_lock_check(char *map, bool mlock_supported)
 
 static void test_mlock_lock(void)
 {
+	long long start_ns = ksft_monotonic_ns();
 	char *map;
 	unsigned long page_size = getpagesize();
 
@@ -193,6 +194,9 @@ static void test_mlock_lock(void)
 	}
 
 	ksft_test_result(lock_check((unsigned long)map), "%s: Locked\n", __func__);
+	ksft_print_elapsed_ns(start_ns);
+
+	start_ns = ksft_monotonic_ns();
 
 	/* Now unlock and recheck attributes */
 	if (munlock(map, 2 * page_size)) {
@@ -201,6 +205,7 @@ static void test_mlock_lock(void)
 	}
 
 	ksft_test_result(!unlock_lock_check(map, true), "%s: Unlocked\n", __func__);
+	ksft_print_elapsed_ns(start_ns);
 	munmap(map, 2 * page_size);
 }
 
@@ -230,6 +235,7 @@ static int unlock_onfault_check(char *map)
 
 static void test_mlock_onfault(void)
 {
+	long long start_ns = ksft_monotonic_ns();
 	char *map;
 	unsigned long page_size = getpagesize();
 
@@ -244,6 +250,9 @@ static void test_mlock_onfault(void)
 	}
 
 	ksft_test_result(!onfault_check(map), "%s: VMA marked for lock on fault\n", __func__);
+	ksft_print_elapsed_ns(start_ns);
+
+	start_ns = ksft_monotonic_ns();
 
 	/* Now unlock and recheck attributes */
 	if (munlock(map, 2 * page_size)) {
@@ -252,6 +261,7 @@ static void test_mlock_onfault(void)
 	}
 
 	ksft_test_result(!unlock_onfault_check(map), "VMA open lock after fault\n");
+	ksft_print_elapsed_ns(start_ns);
 	munmap(map, 2 * page_size);
 }
 
@@ -280,6 +290,7 @@ static void test_lock_onfault_of_present(void)
 
 static void test_munlockall0(void)
 {
+	long long start_ns = ksft_monotonic_ns();
 	char *map;
 	unsigned long page_size = getpagesize();
 
@@ -294,6 +305,9 @@ static void test_munlockall0(void)
 	}
 
 	ksft_test_result(lock_check((unsigned long)map), "%s: Locked memory area\n", __func__);
+	ksft_print_elapsed_ns(start_ns);
+
+	start_ns = ksft_monotonic_ns();
 
 	if (munlockall()) {
 		munmap(map, 2 * page_size);
@@ -301,11 +315,13 @@ static void test_munlockall0(void)
 	}
 
 	ksft_test_result(!unlock_lock_check(map, true), "%s: No locked memory\n", __func__);
+	ksft_print_elapsed_ns(start_ns);
 	munmap(map, 2 * page_size);
 }
 
 static void test_munlockall1(void)
 {
+	long long start_ns = ksft_monotonic_ns();
 	char *map;
 	unsigned long page_size = getpagesize();
 
@@ -320,6 +336,9 @@ static void test_munlockall1(void)
 	}
 
 	ksft_test_result(!onfault_check(map), "%s: VMA marked for lock on fault\n", __func__);
+	ksft_print_elapsed_ns(start_ns);
+
+	start_ns = ksft_monotonic_ns();
 
 	if (munlockall()) {
 		munmap(map, 2 * page_size);
@@ -327,6 +346,9 @@ static void test_munlockall1(void)
 	}
 
 	ksft_test_result(!unlock_onfault_check(map), "%s: Unlocked\n", __func__);
+	ksft_print_elapsed_ns(start_ns);
+
+	start_ns = ksft_monotonic_ns();
 
 	if (mlockall(MCL_CURRENT | MCL_FUTURE)) {
 		munmap(map, 2 * page_size);
@@ -334,6 +356,9 @@ static void test_munlockall1(void)
 	}
 
 	ksft_test_result(lock_check((unsigned long)map), "%s: Locked\n", __func__);
+	ksft_print_elapsed_ns(start_ns);
+
+	start_ns = ksft_monotonic_ns();
 
 	if (munlockall()) {
 		munmap(map, 2 * page_size);
@@ -341,6 +366,7 @@ static void test_munlockall1(void)
 	}
 
 	ksft_test_result(!unlock_lock_check(map, true), "%s: No locked memory\n", __func__);
+	ksft_print_elapsed_ns(start_ns);
 	munmap(map, 2 * page_size);
 }
 
@@ -512,11 +538,11 @@ int main(int argc, char **argv)
 	test_mlock_onfault();
 	test_munlockall0();
 	test_munlockall1();
-	test_lock_onfault_of_present();
-	test_vma_management(true);
-	test_mlockall();
-	test_mlock_droppable();
-	test_mlockall_future_droppable();
+	ksft_time_case(test_lock_onfault_of_present());
+	ksft_time_case(test_vma_management(true));
+	ksft_time_case(test_mlockall());
+	ksft_time_case(test_mlock_droppable());
+	ksft_time_case(test_mlockall_future_droppable());
 
 	ksft_finished();
 }

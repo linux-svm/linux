@@ -91,6 +91,13 @@ set debuginfod enabled off
 handle SIGUSR1 nostop noprint pass
 python
 import gdb
+import time
+case_start = time.monotonic_ns()
+def finish_case(case_id):
+    global case_start
+    now = time.monotonic_ns()
+    gdb.write("GDB_DURATION_%d=%d\\n" % (case_id, now - case_start))
+    case_start = now
 def gdb_step_check(case_id, expected_name):
     pc = int(gdb.parse_and_eval("\$pc"))
     expected = int(gdb.parse_and_eval("&" + expected_name))
@@ -99,13 +106,16 @@ def gdb_step_check(case_id, expected_name):
     else:
         gdb.write("GDB_RESULT_%d=FAIL pc=%#x expected=%#x\\n" %
                   (case_id, pc, expected))
+    finish_case(case_id)
 end
 show version
 echo GDB_RESULT_1=PASS\\n
+python finish_case(1)
 file $target
 info address main
 break main
 echo GDB_RESULT_2=PASS\\n
+python finish_case(2)
 commands 1
 silent
 set \$xmm15.v2_int64[0] = 0x0123456789abcdef
@@ -115,6 +125,7 @@ echo GDB_RESULT_3=PASS\\n
 continue
 end
 run
+python finish_case(3)
 delete breakpoints
 file $step_target
 EOF_GDB
@@ -189,6 +200,7 @@ for case_id in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
 		16) [ "$status" -eq 0 ] || case_status=1 ;;
 	esac
 	result "$case_status" "$case_name"
+	sed -n "s/^GDB_DURATION_${case_id}=\([0-9][0-9]*\)$/# duration_ns ${case_id} \1/p" "$tmp_dir/gdb.log"
 done
 
 echo "# Totals: pass:$passed fail:$failed xfail:0 xpass:0 skip:0 error:0"
