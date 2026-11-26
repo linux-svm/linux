@@ -59,6 +59,43 @@ static void process_jump_handler(int signo, siginfo_t *info, void *context)
 	siglongjmp(process_jump, signo);
 }
 
+static int allocator_resize(void)
+{
+	static const volatile size_t impossible = SIZE_MAX;
+	size_t words = getpagesize() / sizeof(unsigned int);
+	unsigned int *p, *resized;
+	int ok = 0;
+
+	p = calloc(words, sizeof(*p));
+	if (!p || svm_test_load(p) || svm_test_load(p + words - 1))
+		goto out;
+	svm_test_store(p, 0x12345678);
+	resized = realloc(p, 2 * words * sizeof(*p));
+	if (!resized)
+		goto out;
+	p = resized;
+	if (svm_test_load(p) != 0x12345678)
+		goto out;
+	svm_test_store(p + words, 0xabcdef01);
+	if (svm_test_load(p + words) != 0xabcdef01)
+		goto out;
+	resized = realloc(p, words * sizeof(*p));
+	if (!resized)
+		goto out;
+	p = resized;
+	if (svm_test_load(p) != 0x12345678)
+		goto out;
+	resized = realloc(p, impossible);
+	if (resized) {
+		p = resized;
+		goto out;
+	}
+	ok = svm_test_load(p) == 0x12345678;
+out:
+	free(p);
+	return ok;
+}
+
 static int signal_longjmp(void)
 {
 	unsigned int *mapping;
@@ -1024,7 +1061,8 @@ int main(int argc, char **argv)
 	/* Allow both bounded pthread cases to run on the emulated MPU. */
 	alarm(arm_svm ? 90 : 20);
 	ksft_print_header();
-	ksft_set_plan(arm_svm ? 15 : 17);
+	ksft_set_plan(arm_svm ? 17 : 18);
+	timed_result(allocator_resize(), "calloc and realloc preserve instrumented heap access\n");
 	timed_result(private_fork(), "libc fork isolates heap/global/stack/TLS\n");
 	timed_result(fork_chain_modes(),
 			 "depth-16 fork preserves private snapshots\n");
@@ -1047,15 +1085,12 @@ int main(int argc, char **argv)
 	timed_result(pthread_after_fork(), "fork child creates threads with independent TLS\n");
 	timed_result(!svm_test_pointer_identity(), "instrumented global pointer identity\n");
 	timed_result(!svm_test_ptrdiff(), "pointer subtraction after compiler PHI joins\n");
-	/* ARM era 2 needs a distinct TCB for CLONE_VM; a signal-frame escape
-	 * also needs an ARM-specific test. Keep both UML cases in the suite.
-	 */
-	if (!arm_svm) {
+	/* ARM era 2 needs a distinct TCB for CLONE_VM. */
+	if (!arm_svm)
 		timed_result(spawn_on_clone_stack(argv[0]),
-				 "posix_spawn from CLONE_VM stack\n");
-		timed_result(signal_longjmp(),
-				 "siglongjmp after SIGUSR1 and unmapped SVM access\n");
-	}
+			     "posix_spawn from CLONE_VM stack\n");
+	timed_result(signal_longjmp(),
+		     "siglongjmp after SIGUSR1 and unmapped SVM access\n");
 	timed_result(signal_return_refault(),
 			 "SIGSEGV handler return refaults on unmapped SVM access\n");
 	timed_result(bitfield_accesses(argc),
