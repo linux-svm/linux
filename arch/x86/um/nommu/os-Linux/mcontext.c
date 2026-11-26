@@ -5,11 +5,22 @@
 #include <asm/ptrace.h>
 #include <sysdep/ptrace.h>
 #include <sysdep/mcontext.h>
+#include <kern_util.h>
 #include <os.h>
 #include "../syscalls.h"
 
 extern long __kernel_vsyscall(int64_t a0, int64_t a1, int64_t a2, int64_t a3,
 			      int64_t a4, int64_t a5, int64_t a6);
+
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+void sas_defer_page_fault(void *ptr)
+{
+	mcontext_t *mc = ptr;
+
+	mc->gregs[REG_RSP] = (unsigned long)current_top_of_stack;
+	mc->gregs[REG_RIP] = (unsigned long)sas_deferred_fault;
+}
+#endif
 
 void set_mc_relay_signal(mcontext_t *mc)
 {
@@ -17,7 +28,11 @@ void set_mc_relay_signal(mcontext_t *mc)
 	 * instruction pointer
 	 */
 	mc->gregs[REG_RSP] = (unsigned long) current_top_of_stack;
-	mc->gregs[REG_RIP] = (unsigned long) userspace;
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+	mc->gregs[REG_RIP] = (unsigned long)sas_fault_resume;
+#else
+	mc->gregs[REG_RIP] = (unsigned long)userspace;
+#endif
 }
 
 void set_mc_sigsys_hook(mcontext_t *mc)

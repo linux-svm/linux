@@ -11,6 +11,13 @@
 #define UM_NOMMU_SVM_TABLE_START \
 	(UM_NOMMU_SVM_VA_BASE - UM_NOMMU_SVM_TABLE_BYTES)
 
+static inline unsigned long uml_svm_va_to_alias(unsigned long address)
+{
+	if (address >= UM_NOMMU_SVM_VA_BASE && address < UM_NOMMU_SVM_ALIAS_BASE)
+		return address + SVM_PT_SPAN;
+	return address;
+}
+
 static inline unsigned long uml_svm_alias_to_va(unsigned long address)
 {
 	if (address >= UM_NOMMU_SVM_ALIAS_BASE &&

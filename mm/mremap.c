@@ -1342,6 +1342,10 @@ static int copy_vma_and_data(struct vma_remap_struct *vrm,
 		vrm->old_len = vrm->new_len;
 		vrm->addr = vrm->new_addr;
 	} else {
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+		um_tlb_mark_sync(new_vma->vm_mm, vrm->new_addr,
+				 vrm->new_addr + vrm->new_len);
+#endif
 		mremap_userfaultfd_prep(new_vma, vrm->uf);
 	}
 
@@ -1605,6 +1609,10 @@ static unsigned long expand_vma_in_place(struct vma_remap_struct *vrm)
 	vrm->vma = vma;
 
 	vrm_stat_account(vrm, vrm->delta);
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+	um_tlb_mark_sync(mm, vrm->addr + vrm->old_len,
+			 vrm->addr + vrm->new_len);
+#endif
 
 	return 0;
 }
@@ -1926,6 +1934,11 @@ static unsigned long check_mremap_params(struct vma_remap_struct *vrm)
 	if (vrm_overlaps(vrm))
 		return -EINVAL;
 
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+	/* Validate the SAS destination before a fixed move unmaps it. */
+	if (flags & MREMAP_FIXED)
+		return arch_mmap_check(vrm->new_addr, vrm->new_len, MAP_FIXED);
+#endif
 	return 0;
 }
 
@@ -2058,7 +2071,6 @@ out:
 	if (vrm->mmap_locked)
 		mmap_write_unlock(mm);
 
-	/* VMA mlock'd + was expanded, so populated expanded region. */
 	if (!failed && vrm->populate_expand)
 		mm_populate(vrm->new_addr + vrm->old_len, vrm->delta);
 

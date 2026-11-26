@@ -178,11 +178,17 @@ struct elf_fdpic_params;
 extern int elf_arch_finalize_exec(struct elf_fdpic_params *exec_params,
 				  struct elf_fdpic_params *interp_params);
 
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+#define ELF_BOOTSTRAP_ADDR(addr) uml_svm_va_to_alias(addr)
+#else
+#define ELF_BOOTSTRAP_ADDR(addr) (addr)
+#endif
+
 extern unsigned long um_vdso_addr;
 #define AT_SYSINFO_EHDR 33
 #define ARCH_DLINFO						\
 do {								\
-	NEW_AUX_ENT(AT_SYSINFO_EHDR, um_vdso_addr);		\
+	NEW_AUX_ENT(AT_SYSINFO_EHDR, ELF_BOOTSTRAP_ADDR(um_vdso_addr));		\
 	NEW_AUX_ENT(AT_MINSIGSTKSZ, 0);			\
 } while (0)
 #endif
@@ -198,7 +204,11 @@ struct task_struct;
 
 #define ELF_EXEC_PAGESIZE 4096
 
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+#define ELF_ET_DYN_BASE (UM_NOMMU_SVM_VA_BASE + SVM_PT_SPAN / 3 * 2)
+#else
 #define ELF_ET_DYN_BASE (TASK_SIZE / 3 * 2)
+#endif
 
 extern long elf_aux_hwcap;
 #define ELF_HWCAP (elf_aux_hwcap)

@@ -2872,9 +2872,9 @@ pid_t kernel_clone(struct kernel_clone_args *args)
 			trace = 0;
 	}
 
-#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+#if defined(CONFIG_ARM) && defined(CONFIG_SVM) && defined(CONFIG_MMU)
 	/*
-	 * The child's stack pointer is a physical address (the CPU stacks
+	 * On ARM the child's stack pointer is a physical address (the CPU stacks
 	 * exception frames through it).  Translate the VA the caller gave,
 	 * through the byte below it: the top may be one past the block.  The
 	 * walk faults the page in for a store, which also breaks CoW there.

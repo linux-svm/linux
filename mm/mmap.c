@@ -117,6 +117,11 @@ static int check_brk_limits(unsigned long addr, unsigned long len)
 	return mlock_future_ok(mm, is_def_locked, len) ? 0 : -EAGAIN;
 }
 
+#ifndef arch_brk_address
+#define arch_brk_address(addr) (addr)
+#define arch_brk_result(addr) (addr)
+#endif
+
 SYSCALL_DEFINE1(brk, unsigned long, brk)
 {
 	unsigned long newbrk, oldbrk, origbrk;
@@ -127,6 +132,7 @@ SYSCALL_DEFINE1(brk, unsigned long, brk)
 	LIST_HEAD(uf);
 	struct vma_iterator vmi;
 
+	brk = arch_brk_address(brk);
 	if (mmap_write_lock_killable(mm))
 		return -EINTR;
 
@@ -210,12 +216,12 @@ success_unlocked:
 	userfaultfd_unmap_complete(mm, &uf);
 	if (populate)
 		mm_populate(oldbrk, newbrk - oldbrk);
-	return brk;
+	return arch_brk_result(brk);
 
 out:
 	mm->brk = origbrk;
 	mmap_write_unlock(mm);
-	return origbrk;
+	return arch_brk_result(origbrk);
 }
 
 /*
@@ -608,6 +614,10 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 	}
 
 	addr = mmap_region(file, addr, len, vma_flags, pgoff, uf);
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+	if (!IS_ERR_VALUE(addr))
+		um_tlb_mark_sync(mm, addr, addr + len);
+#endif
 #ifdef CONFIG_SVM
 	if ((flags & MAP_SVM_AFFINE) && !IS_ERR_VALUE(addr)) {
 		int err = svm_stack_allow_relro(mm, addr);

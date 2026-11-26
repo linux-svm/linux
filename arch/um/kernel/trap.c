@@ -89,9 +89,14 @@ void segv_handler(int sig, struct siginfo *unused_si, struct uml_pt_regs *regs,
 	/* SVM user instructions may live above the normal NOMMU range. */
 	if (sas_user_ip(UPT_IP(regs)))
 		regs->is_user = 1;
+	else if (IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU) && FAULT_EXEC(*fi) &&
+		 FAULT_ADDRESS(*fi) == UPT_IP(regs) &&
+		 uml_svm_va_to_alias(UPT_IP(regs)) != UPT_IP(regs) &&
+		 sas_user_ip(UPT_SP(regs)))
+		regs->is_user = 1;
 #endif
 
-#ifdef CONFIG_SVM
+#ifdef CONFIG_SVM_PAGETABLE
 	/* A repaired COW alias can retry the unchanged host instruction/frame. */
 	if (UPT_IS_USER(regs) && SEGV_IS_FIXABLE(fi) &&
 	    FAULT_WRITE(*fi) && !FAULT_EXEC(*fi) &&
@@ -114,9 +119,18 @@ void segv_handler(int sig, struct siginfo *unused_si, struct uml_pt_regs *regs,
 #endif
 		return;
 	}
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+	/* Fault handling can sleep, so leave the shared host signal stack. */
+	if (UPT_IS_USER(regs)) {
+		sas_save_user_regs(regs);
+		sas_defer_page_fault(mc);
+		return;
+	}
+#endif
 	if (segv(*fi, UPT_IP(regs), UPT_IS_USER(regs), regs, mc) > 0) {
 #ifdef CONFIG_UML_NOMMU_SAS
-		/* Retry a repaired alias through the normal userspace entry path. */
+		/* Resume the interrupted instruction, not the preceding kernel entry. */
+		sas_save_user_regs(regs);
 		nommu_relay_signal(mc);
 #endif
 		return;
@@ -138,7 +152,7 @@ void segv_handler(int sig, struct siginfo *unused_si, struct uml_pt_regs *regs,
 unsigned long segv(struct faultinfo fi, unsigned long ip, int is_user,
 		   struct uml_pt_regs *regs, void *mc)
 {
-	int si_code;
+	int si_code = SEGV_MAPERR;
 	int err;
 	bool alias_recovered = false;
 	int is_write = FAULT_WRITE(fi);
@@ -208,10 +222,25 @@ unsigned long segv(struct faultinfo fi, unsigned long ip, int is_user,
 	}
 #endif
 
-	if (SEGV_IS_FIXABLE(&fi))
+	if (is_user && IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU)) {
+		unsigned long va = uml_svm_alias_to_va(address);
+
+		if (va != address && SEGV_IS_FIXABLE(&fi)) {
+			err = handle_page_fault(va, ip, is_write, FAULT_EXEC(fi), 1,
+						&si_code);
+		} else {
+			/* A logical pointer is never a host instruction address. */
+			if (FAULT_EXEC(fi) && uml_svm_va_to_alias(address) != address) {
+				guard(mmap_read_lock)(current->mm);
+				if (vma_lookup(current->mm, address))
+					si_code = SEGV_ACCERR;
+			}
+			err = -EFAULT;
+		}
+	} else if (SEGV_IS_FIXABLE(&fi)) {
 		err = handle_page_fault(address, ip, is_write, FAULT_EXEC(fi), is_user,
 					&si_code);
-	else {
+	} else {
 		err = -EFAULT;
 		/*
 		 * A thread accessed NULL, we get a fault, but CR2 is invalid.
@@ -221,8 +250,11 @@ unsigned long segv(struct faultinfo fi, unsigned long ip, int is_user,
 		address = 0;
 	}
 
-	if (!err)
+	if (!err) {
+		if (is_user && IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU))
+			alias_recovered = true;
 		goto out;
+	}
 	else if (!is_user && arch_fixup(ip, regs))
 		goto out;
 
@@ -288,25 +320,7 @@ void relay_signal(int sig, struct siginfo *si, struct uml_pt_regs *regs,
 
 	/* if is_user==1, set return to userspace sig handler to relay signal */
 #ifdef CONFIG_UML_NOMMU_SAS
-	unsigned long fs_base = current->thread.regs.regs.gp[
-		FS_BASE / sizeof(unsigned long)];
-	unsigned long gs_base = current->thread.regs.regs.gp[
-		GS_BASE / sizeof(unsigned long)];
-
-	/*
-	 * SAS executes the guest directly in this host process.  A host signal
-	 * therefore carries the newest guest register image in its mcontext;
-	 * the saved task registers still describe the preceding kernel entry.
-	 * Save the interrupted user state before redirecting to userspace(),
-	 * which consumes current->thread.regs for guest signal delivery.
-	 */
-	memcpy(current->thread.regs.regs.gp, regs->gp,
-	       sizeof(current->thread.regs.regs.gp));
-	current->thread.regs.regs.gp[FS_BASE / sizeof(unsigned long)] = fs_base;
-	current->thread.regs.regs.gp[GS_BASE / sizeof(unsigned long)] = gs_base;
-	current->thread.regs.regs.faultinfo = regs->faultinfo;
-	UPT_SYSCALL_NR(&current->thread.regs.regs) = -1;
-	UPT_IS_USER(&current->thread.regs.regs) = 1;
+	sas_save_user_regs(regs);
 	nommu_relay_signal(mc);
 #endif
 

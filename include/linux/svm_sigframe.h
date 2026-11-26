@@ -15,7 +15,7 @@
 
 #define SVM_SIGFRAME_LEDGER_MAX 8
 
-#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU) && defined(CONFIG_ARM)
 /* sched.h includes this header before task_struct is complete. */
 unsigned int svm_current_abi_era(void);
 static inline bool svm_era3_active(void)
@@ -60,7 +60,7 @@ struct svm_sigframe_ledger {
 	u8 exit_root_reg_plus_one;
 };
 
-#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU) && defined(CONFIG_ARM)
 extern atomic_long_t svm_stats_sigframe_fork_repairs;
 extern atomic_long_t svm_stats_sigframe_record_drops;
 extern atomic_long_t svm_stats_sigframe_delivery_overflows;

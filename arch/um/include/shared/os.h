@@ -213,6 +213,8 @@ extern void init_new_thread_signals(void);
 
 extern int os_map_memory(void *virt, int fd, unsigned long long off,
 			 unsigned long len, int r, int w, int x);
+extern int os_map_memory_noreplace(void *virt, int fd, unsigned long long off,
+				    unsigned long len, int r, int w, int x);
 extern int os_map_memory_file(void *virt, int fd, unsigned long long off,
 			unsigned long len, int r, int w, int x);
 extern int os_patch_memory_file(int fd, unsigned long long off,
@@ -374,7 +376,9 @@ static inline void os_local_ipi_disable(void) { }
 #endif /* CONFIG_SMP */
 
 /* seccomp.c */
-#ifdef CONFIG_MMU
+extern int os_find_first_host_mapping(unsigned long lower_bound,
+				      unsigned long *mapping_start);
+#if defined(CONFIG_MMU) && !defined(CONFIG_UML_NOMMU_SAS)
 static inline int os_setup_seccomp(void)
 {
 	return 0;

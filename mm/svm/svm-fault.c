@@ -38,11 +38,11 @@ retry:
 
 	fault = handle_mm_fault(vma, addr, flags, NULL);
 
-	if (fault_signal_pending(fault, NULL))
-		return -EINTR;		/* the lock is already released */
 	if (fault & VM_FAULT_COMPLETED)
 		return 0;		/* likewise */
 	if (fault & VM_FAULT_RETRY) {
+		if (fatal_signal_pending(current))
+			return -EINTR;	/* the lock is already released */
 		flags |= FAULT_FLAG_TRIED;
 		goto retry;
 	}

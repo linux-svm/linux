@@ -38,7 +38,7 @@ config UML
 	select ARCH_SUPPORTS_LTO_CLANG_THIN
 	select TRACE_IRQFLAGS_SUPPORT
 	select TTY # Needed for line.c
-	select HAVE_ARCH_VMAP_STACK if MMU
+	select HAVE_ARCH_VMAP_STACK if UML_HW_MMU
 	select HAVE_RUST
 	select ARCH_HAS_UBSAN
 	select HAVE_ARCH_TRACEHOOK
@@ -57,7 +57,7 @@ config MMU
 
 # UML's conventional MMU path uses the host MMU.
 config UML_HW_MMU
-	def_bool MMU && !SVM
+	def_bool MMU && !UML_SVM_GENERIC_MMU
 
 config UML_DMA_EMULATION
 	bool
@@ -290,7 +290,7 @@ config KASAN_SHADOW_OFFSET
 
 config UML_NOMMU_SAS
 	bool "NOMMU single address space support"
-	depends on !MMU
+	depends on !MMU || UML_SVM_GENERIC_MMU
 	default n
 	help
 	  Run NOMMU userspace in the UML host address space. This mode provides
@@ -298,7 +298,18 @@ config UML_NOMMU_SAS
 	  Leave this disabled to use the standard NOMMU userspace runner.
 
 config ARCH_SUPPORTS_SVM
-	def_bool UML_NOMMU_SAS && SVM_PAGETABLE && !SMP && !PREEMPTION
+	def_bool (UML_NOMMU_SAS && SVM_PAGETABLE && !SMP && !PREEMPTION) || (UML_SVM_GENERIC_MMU && !SMP)
+
+config UML_SVM_GENERIC_MMU
+	bool "SVM with generic MM on UML"
+	depends on MMU && !PREEMPTION && 64BIT
+	select UML_NOMMU_SAS
+	default n
+	help
+	  Use Linux's generic page tables for SVM while executing UML
+	  user code in the host process. Host mappings are synchronized
+	  with the active guest address space. This mode is limited to
+	  one virtual CPU because the host address space is shared.
 
 config UML_SVM_TABLE_KUNIT_TEST
 	bool "Test per-mm SVM table ownership in UML"

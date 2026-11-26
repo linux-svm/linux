@@ -35,7 +35,18 @@
 
 #ifdef CONFIG_ARM
 #include <uapi/asm/svm_fault.h>
+#elif defined(CONFIG_UML)
+#include <asm/ptrace-abi.h>
 #endif
+
+static unsigned long svm_thread_pointer(void)
+{
+#ifdef CONFIG_UML
+	return current->thread.regs.regs.gp[FS_BASE / sizeof(unsigned long)];
+#else
+	return current_thread_info()->tp_value[0];
+#endif
+}
 
 /*
  * The root of the table that user code walks (__svm_walk in
@@ -91,7 +102,7 @@ long svm_prctl(int option, unsigned long arg2, unsigned long arg3,
 		/* P-29: one aligned word inside the TCB. */
 		if (arg2 > svm_mm_tcb_size(mm) - sizeof(root) ||
 		    !IS_ALIGNED(arg2, sizeof(root)) ||
-		    check_add_overflow(current_thread_info()->tp_value[0],
+		    check_add_overflow(svm_thread_pointer(),
 				       arg2, &addr)) {
 			error = -EINVAL;
 			break;

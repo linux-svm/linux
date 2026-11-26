@@ -101,7 +101,7 @@ void zpoline_patch_sigsys(struct siginfo *si)
 		   si ? (unsigned long)si->si_call_addr : 0);
 }
 
-#if !IS_ENABLED(CONFIG_NOMMU_SVM)
+#if !IS_ENABLED(CONFIG_NOMMU_SVM) && !IS_ENABLED(CONFIG_MMU)
 static int zpoline_patch_native(struct mm_struct *mm, unsigned long address,
 				const void *expected, const void *replacement,
 				size_t size)
@@ -152,6 +152,41 @@ out:
 }
 #endif
 
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+static int zpoline_patch_mmu(struct mm_struct *mm, unsigned long address,
+			     const void *expected, const void *replacement,
+			     size_t size)
+{
+	struct vm_area_struct *vma;
+	struct page *page;
+	unsigned long long offset;
+	unsigned long page_offset = offset_in_page(address);
+	int fd, ret = -EOPNOTSUPP;
+
+	if (!mm || page_offset > PAGE_SIZE - size)
+		return ret;
+
+	address = uml_svm_alias_to_va(address);
+	mmap_read_lock(mm);
+	vma = vma_lookup(mm, address);
+	if (!vma || size > vma->vm_end - address || !(vma->vm_flags & VM_EXEC) ||
+	    (vma->vm_flags & (VM_WRITE | VM_MAYSHARE)) ||
+	    get_user_pages(address, 1, FOLL_FORCE | FOLL_WRITE, &page) != 1)
+		goto unlock;
+
+	/* FOLL_WRITE makes the page private before modifying its host alias. */
+	fd = phys_mapping(page_to_phys(page) + page_offset, &offset);
+	ret = fd < 0 ? fd : os_patch_memory_file(fd, offset, expected,
+					      replacement, size);
+	if (!ret)
+		set_page_dirty_lock(page);
+	put_page(page);
+unlock:
+	mmap_read_unlock(mm);
+	return ret;
+}
+#endif
+
 void zpoline_finish_sigsys(struct pt_regs *regs)
 {
 	unsigned long ip = READ_ONCE(current->thread.zpoline_pending_ip);
@@ -169,6 +204,10 @@ void zpoline_finish_sigsys(struct pt_regs *regs)
 #if IS_ENABLED(CONFIG_NOMMU_SVM)
 	if (nommu_svm_patch_text(current->mm, ip - sizeof(syscall),
 				   syscall, call_rax, sizeof(syscall)))
+		return;
+#elif IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU)
+	if (zpoline_patch_mmu(current->mm, ip - sizeof(syscall),
+			      syscall, call_rax, sizeof(syscall)))
 		return;
 #else
 	if (zpoline_patch_native(current->mm, ip - sizeof(syscall),

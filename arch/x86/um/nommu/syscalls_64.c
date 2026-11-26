@@ -175,10 +175,10 @@ void arch_set_stack_to_current(void)
 {
 	current_top_of_stack = task_top_of_stack(current);
 	current_ptregs = (long)task_pt_regs(current);
-
 	os_x86_set_hostfs();
+	current_mm_sync();
 
-#if IS_ENABLED(CONFIG_SVM)
+#if IS_ENABLED(CONFIG_SVM_PAGETABLE)
 	if (uml_svm_table_activate(current->mm))
 		panic("SVM: failed to activate table aliases\n");
 #endif

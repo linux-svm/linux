@@ -50,6 +50,10 @@ ifneq ($(CONFIG_MMU),y)
 core-y += $(ARCH_DIR)/nommu/
 KBUILD_CPPFLAGS += -I$(srctree)/$(HOST_DIR)/um/nommu
 endif
+ifeq ($(CONFIG_UML_SVM_GENERIC_MMU),y)
+core-y += $(ARCH_DIR)/nommu/
+KBUILD_CPPFLAGS += -I$(srctree)/$(HOST_DIR)/um/nommu
+endif
 
 # -Dstrrchr=kernel_strrchr (as well as the various in6addr symbols) prevents
 #  anything from referencing

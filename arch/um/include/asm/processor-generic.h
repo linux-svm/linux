@@ -67,6 +67,9 @@ struct thread_struct {
  */
 extern unsigned long task_size;
 
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+#include <nommu-svm.h>
+#endif
 #define TASK_SIZE (task_size)
 
 #undef STACK_TOP
@@ -75,13 +78,21 @@ extern unsigned long task_size;
 extern unsigned long stacksizelim;
 
 #define STACK_ROOM	(stacksizelim)
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+#define STACK_TOP	((unsigned long)UM_NOMMU_SVM_ALIAS_BASE - 2 * PAGE_SIZE)
+#else
 #define STACK_TOP	(TASK_SIZE - 2 * PAGE_SIZE)
+#endif
 #define STACK_TOP_MAX	STACK_TOP
 
 /* This decides where the kernel will search for a free chunk of vm
  * space during mmap's.
  */
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+#define TASK_UNMAPPED_BASE	((unsigned long)UM_NOMMU_SVM_VA_BASE)
+#else
 #define TASK_UNMAPPED_BASE	(0x40000000)
+#endif
 
 extern void start_thread(struct pt_regs *regs, unsigned long entry, 
 			 unsigned long stack);

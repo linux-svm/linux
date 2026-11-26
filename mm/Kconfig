@@ -27,7 +27,7 @@ config SVM
 	# The generic MM backend needs allocator-free svm_map_write() sections.
 	depends on !MMU || SLUB_TINY
 	select ARCH_WANTS_VMALLOC_NOMMU if MMU
-	select BINFMT_ELF_FDPIC if MMU
+	select BINFMT_ELF_FDPIC if ARM && MMU
 	help
 	  Translate user addresses in software. ARM uses the generic MM
 	  page tables without a hardware walker. NOMMU UML uses SAS page

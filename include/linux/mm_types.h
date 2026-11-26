@@ -1370,10 +1370,12 @@ struct mm_struct {
 
 		struct linux_binfmt *binfmt;
 
+#if defined(CONFIG_SVM) && (!defined(CONFIG_MMU) || defined(CONFIG_UML_SVM_GENERIC_MMU))
+		u32 svm_tcb_size;
+#endif
 #if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
 		/* FDPIC ABI era established by the executable's SVM note. */
 		u32 svm_abi_era;
-		u32 svm_tcb_size;
 		/* Set only after a checked TLS root installation. */
 		bool svm_runtime_ready;
 #if defined(CONFIG_SVM) && !defined(CONFIG_MMU)

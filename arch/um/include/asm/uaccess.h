@@ -34,13 +34,19 @@ static inline int __access_ok(const void __user *ptr, unsigned long size);
 static inline int __access_ok(const void __user *ptr, unsigned long size)
 {
 	unsigned long addr = (unsigned long)ptr;
+
+	if (IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU))
+		addr = uml_svm_alias_to_va(addr);
 	return __addr_range_nowrap(addr, size) && __under_task_size(addr, size);
 }
 #endif
 
-#ifdef CONFIG_SVM
+#if defined(CONFIG_SVM_PAGETABLE) || defined(CONFIG_UML_SVM_GENERIC_MMU)
 #define untagged_addr(addr) \
 	((__typeof__(addr))uml_svm_alias_to_va((unsigned long)(addr)))
+#endif
+
+#ifdef CONFIG_SVM_PAGETABLE
 extern unsigned long raw_copy_from_user(void *to, const void __user *from,
 					unsigned long n);
 extern unsigned long raw_copy_to_user(void __user *to, const void *from,
@@ -143,7 +149,7 @@ um_nommu_svm_clear_user(void __user *to, unsigned long n)
 
 #include <asm-generic/uaccess.h>
 
-#ifdef CONFIG_SVM
+#ifdef CONFIG_SVM_PAGETABLE
 static __always_inline int uml_svm_get_user_fn(size_t size,
 					     const void __user *ptr, void *value)
 {

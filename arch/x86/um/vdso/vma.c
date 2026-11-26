@@ -36,7 +36,9 @@ static int __init init_vdso(void)
 
 	copy_page(page_address(um_vdso), vdso_start);
 
-#ifdef CONFIG_MMU
+#if defined(CONFIG_UML_SVM_GENERIC_MMU)
+	um_vdso_addr = UM_NOMMU_SVM_ALIAS_BASE - PAGE_SIZE;
+#elif defined(CONFIG_MMU)
 	um_vdso_addr = task_size - PAGE_SIZE;
 #else
 	/* this is fine with NOMMU as everything is accessible */

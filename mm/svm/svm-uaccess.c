@@ -24,14 +24,25 @@
  */
 void *svm_user_walk(struct mm_struct *mm, unsigned long addr, bool write)
 {
-	pgd_t *pgd = pgd_offset(mm, addr);
-	p4d_t *p4d = p4d_offset(pgd, addr);
-	pud_t *pud = pud_offset(p4d, addr);
-	pmd_t *pmd = pmd_offset(pud, addr);
+	pgd_t *pgd;
+	p4d_t *p4d;
+	pud_t *pud;
+	pmd_t *pmd;
 	pte_t pte;
 
+	addr = untagged_addr(addr);
 	if (addr >= TASK_SIZE)		/* the pgd may cover no more */
 		return NULL;
+	pgd = pgd_offset(mm, addr);
+	if (pgd_none(*pgd) || pgd_bad(*pgd))
+		return NULL;
+	p4d = p4d_offset(pgd, addr);
+	if (p4d_none(*p4d) || p4d_bad(*p4d))
+		return NULL;
+	pud = pud_offset(p4d, addr);
+	if (pud_none(*pud) || pud_bad(*pud))
+		return NULL;
+	pmd = pmd_offset(pud, addr);
 	if (pmd_none(*pmd) || pmd_bad(*pmd))
 		return NULL;
 	pte = ptep_get(pte_offset_kernel(pmd, addr));
@@ -65,7 +76,7 @@ static unsigned long soft_user_copy(unsigned long uaddr, void *kbuf,
 
 	while (n) {
 		unsigned long chunk = min(n, PAGE_SIZE - offset_in_page(uaddr));
-		unsigned long addr = uaddr;
+		unsigned long addr = untagged_addr(uaddr);
 		void *p;
 
 retry:

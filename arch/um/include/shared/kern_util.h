@@ -72,8 +72,11 @@ void um_idle_sleep(void);
 
 void kasan_map_memory(void *start, size_t len);
 
-#ifndef CONFIG_MMU
+#if !defined(CONFIG_MMU) || defined(CONFIG_UML_NOMMU_SAS)
 extern void nommu_relay_signal(void *ptr);
+#endif
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+void sas_defer_page_fault(void *ptr);
 #endif
 
 #endif

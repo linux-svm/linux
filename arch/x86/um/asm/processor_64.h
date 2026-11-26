@@ -21,7 +21,11 @@ struct arch_thread {
 			   .debugregs_seq	= 0, \
 			   .faultinfo		= { 0, 0, 0 } }
 
-#ifdef CONFIG_MMU
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+#define arch_get_mmap_end(addr, len, flags) \
+	((((flags) & MAP_32BIT) && !((flags) & MAP_FIXED)) ? \
+	 (1UL << 31) : (unsigned long)UM_NOMMU_SVM_ALIAS_BASE)
+#elif defined(CONFIG_MMU)
 /* MAP_FIXED ignores MAP_32BIT, matching the x86-64 mmap ABI. */
 #define arch_get_mmap_end(addr, len, flags) \
 	((((flags) & MAP_32BIT) && !((flags) & MAP_FIXED)) ? \

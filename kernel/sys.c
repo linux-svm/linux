@@ -2559,6 +2559,10 @@ SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,
 
 		if (!op || op > 0x0b)
 			return -EINVAL;
+		if (IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU) &&
+		    (option == PR_GET_SVM_L1_TABLE || option == PR_SVM_INSTALL_L1_TLS ||
+		     option == PR_SVM_PHYS2VIRT))
+			return arch_svm_prctl(option, arg2, arg3, arg4, arg5);
 		return svm_prctl(PR_SVM_BASE + op, arg2, arg3, arg4, arg5);
 	}
 	/* The validated exec note establishes svm_abi_era before user code.

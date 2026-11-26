@@ -1524,6 +1524,10 @@ copy_p4d_range(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma,
 static bool
 vma_needs_copy(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma)
 {
+	/* The SAS software walk needs the parent's populated entries in the child. */
+	if (IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU))
+		return true;
+
 	/*
 	 * We check against dst_vma as while sane VMA flags will have been
 	 * copied, VM_UFFD_WP may be set only on dst_vma.

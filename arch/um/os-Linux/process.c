@@ -88,7 +88,8 @@ int os_getpid(void)
 }
 
 static int __os_map_memory(void *virt, int fd, unsigned long long off,
-			unsigned long len, int r, int w, int x, int anon)
+			unsigned long len, int r, int w, int x, int anon,
+			bool replace)
 {
 	void *loc;
 	int prot;
@@ -97,13 +98,17 @@ static int __os_map_memory(void *virt, int fd, unsigned long long off,
 	prot = (r ? PROT_READ : 0) | (w ? PROT_WRITE : 0) |
 		(x ? PROT_EXEC : 0);
 
-	flags = MAP_SHARED | MAP_FIXED;
+	flags = MAP_SHARED | (replace ? MAP_FIXED : MAP_FIXED_NOREPLACE);
 	if (anon)
 		flags |= MAP_ANONYMOUS;
 
 	loc = mmap64(virt, len, prot, flags, fd, off);
 	if (loc == MAP_FAILED)
 		return -errno;
+	if (loc != virt) {
+		munmap(loc, len);
+		return -EEXIST;
+	}
 
 	return 0;
 }
@@ -113,13 +118,20 @@ int os_map_memory(void *virt, int fd, unsigned long long off, unsigned long len,
 {
 	/* Physical RAM must match phys_mapping(), including reclaimed brk pages. */
 	return __os_map_memory(virt, fd, off, len, r, w, x,
-			       IS_ENABLED(CONFIG_UML_NOMMU_SAS) && fd < 0);
+			       IS_ENABLED(CONFIG_UML_NOMMU_SAS) && fd < 0, true);
 }
 
 int os_map_memory_file(void *virt, int fd, unsigned long long off,
 		unsigned long len, int r, int w, int x)
 {
-	return __os_map_memory(virt, fd, off, len, r, w, x, 0);
+	return __os_map_memory(virt, fd, off, len, r, w, x, 0, true);
+}
+
+int os_map_memory_noreplace(void *virt, int fd, unsigned long long off,
+			    unsigned long len, int r, int w, int x)
+{
+	return __os_map_memory(virt, fd, off, len, r, w, x,
+			       IS_ENABLED(CONFIG_UML_NOMMU_SAS) && fd < 0, false);
 }
 
 /* Caller pins private guest backing and excludes concurrent instruction fetch. */

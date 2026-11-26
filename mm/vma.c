@@ -508,6 +508,9 @@ void unmap_region(struct unmap_desc *unmap)
 	mas_set(unmap->mas, unmap->tree_reset);
 	free_pgtables(&tlb, unmap);
 	tlb_finish_mmu(&tlb);
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+	um_tlb_mark_sync(mm, unmap->vma_start, unmap->vma_end);
+#endif
 }
 
 static int check_split(struct vm_area_struct *vma, unsigned long addr)

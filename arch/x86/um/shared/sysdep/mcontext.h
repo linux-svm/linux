@@ -17,7 +17,7 @@ extern int get_stub_state(struct uml_pt_regs *regs, struct stub_data *data,
 extern int set_stub_state(struct uml_pt_regs *regs, struct stub_data *data,
 			  int single_stepping);
 
-#ifndef CONFIG_MMU
+#if !defined(CONFIG_MMU) || defined(CONFIG_UML_NOMMU_SAS)
 extern void set_mc_sigsys_hook(mcontext_t *mc);
 extern void set_mc_relay_signal(mcontext_t *mc);
 #endif

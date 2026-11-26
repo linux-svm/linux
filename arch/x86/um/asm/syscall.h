@@ -20,7 +20,7 @@ static inline int syscall_get_arch(struct task_struct *task)
 #endif
 }
 
-#ifndef CONFIG_MMU
+#if !defined(CONFIG_MMU) || defined(CONFIG_UML_NOMMU_SAS)
 extern void do_syscall_64(struct pt_regs *regs);
 extern long __kernel_vsyscall(int64_t a0, int64_t a1, int64_t a2, int64_t a3,
 			      int64_t a4, int64_t a5, int64_t a6);

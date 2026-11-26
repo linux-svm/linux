@@ -33,8 +33,10 @@ __uml_setup("svm_direct=", svm_direct_setup,
 "svm_direct=1\n"
 "    Reserve an experimental guest-only SVM direct-access alias window.\n\n"
 );
+#endif
 
-static int __init find_first_host_mapping(unsigned long *mapping_start)
+int __init os_find_first_host_mapping(unsigned long lower_bound,
+				     unsigned long *mapping_start)
 {
 	FILE *maps;
 	char line[512];
@@ -50,11 +52,10 @@ static int __init find_first_host_mapping(unsigned long *mapping_start)
 		if (sscanf(line, "%lx-%lx", &start, &end) != 2)
 			continue;
 
-		if (end <= UM_NOMMU_SVM_VA_BASE)
+		if (end <= lower_bound)
 			continue;
 
-		*mapping_start = start > UM_NOMMU_SVM_VA_BASE ?
-			start : UM_NOMMU_SVM_VA_BASE;
+		*mapping_start = start > lower_bound ? start : lower_bound;
 		fclose(maps);
 		return 0;
 	}
@@ -70,7 +71,6 @@ static int __init find_first_host_mapping(unsigned long *mapping_start)
 	*mapping_start = ~0UL;
 	return 0;
 }
-#endif
 
 int __init os_install_seccomp_ip_filter(unsigned long userspace_start,
 					       unsigned long userspace_end)
@@ -133,7 +133,7 @@ int __init os_setup_seccomp(void)
 #else
 	unsigned long native_start = uml_reserved + 1;
 	unsigned long native_end = high_physmem;
-#ifdef CONFIG_SVM
+#ifdef CONFIG_SVM_PAGETABLE
 	/*
 	 * All UML tasks share the host VA space. Reserve this metadata range
 	 * before any per-mm root or leaf alias can be published there.
@@ -162,7 +162,8 @@ int __init os_setup_seccomp(void)
 	unsigned long svm_end = task_size;
 	unsigned long first_host_mapping;
 
-	err = find_first_host_mapping(&first_host_mapping);
+	err = os_find_first_host_mapping(UM_NOMMU_SVM_VA_BASE,
+					 &first_host_mapping);
 	if (err) {
 		os_warn("failed to determine first host mapping (err=%d)\n", err);
 		exit(1);
@@ -212,7 +213,22 @@ int __init os_setup_seccomp(void)
 		exit(1);
 	}
 
-#ifdef CONFIG_SVM
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+	/* Guest text is below the UML host image rather than in physmem. */
+	err = os_install_seccomp_ip_filter(0, uml_physmem);
+	if (err) {
+		os_warn("SAS MMU user filter failed: %d\n", errno);
+		exit(1);
+	}
+	err = os_install_seccomp_ip_filter(end_vm, task_size);
+	if (err) {
+		os_warn("SAS MMU high user filter failed: %d\n", errno);
+		exit(1);
+	}
+#endif
+
+
+#ifdef CONFIG_SVM_PAGETABLE
 	err = os_install_seccomp_ip_filter(UM_NOMMU_SVM_ALIAS_BASE,
 					   UM_NOMMU_SVM_ALIAS_BASE + SVM_PT_SPAN);
 	if (err) {

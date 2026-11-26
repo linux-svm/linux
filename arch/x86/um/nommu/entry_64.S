@@ -15,10 +15,11 @@
 #error need to stash these variables somewhere else
 #endif
 
-#define UM_GLOBAL_VAR(x) .data; .align 8; .globl x; x:; .long 0
+#define UM_GLOBAL_VAR(x) .data; .align 8; .globl x; x:; .quad 0
 
 UM_GLOBAL_VAR(current_top_of_stack)
 UM_GLOBAL_VAR(current_ptregs)
+UM_GLOBAL_VAR(user_resume_ip)
 
 .code64
 .section .entry.text, "ax"
@@ -42,8 +43,7 @@ UM_GLOBAL_VAR(current_ptregs)
  * r8   arg4
  * r9   arg5
  *
- * (note: we are allowed to mess with r11: r11 is callee-clobbered
- * register in C ABI)
+ * r11 is scratch on entry and receives the saved user flags as on SYSCALL.
  */
 ENTRY(__kernel_vsyscall)
 
@@ -54,17 +54,19 @@ ENTRY(__kernel_vsyscall)
 	movq	current_ptregs, %rsp
 
 	/* 8 bytes * 20 registers (plus 8 for the push) */
-	addq	$168, %rsp
+	leaq	168(%rsp), %rsp
 
 	/* Construct struct pt_regs on stack */
 	pushq	$UM_NOMMU_USER_DS /* pt_regs->ss (index 20) */
 	pushq   %r11		/* pt_regs->sp */
 	pushfq			/* pt_regs->flags */
+	movq	(%rsp), %r11
 	pushq	$UM_NOMMU_USER_CS /* pt_regs->cs */
 	pushq	%rcx		/* pt_regs->ip */
 	pushq	%rax		/* pt_regs->orig_ax */
 
 	PUSH_AND_CLEAR_REGS rax=$-ENOSYS
+	cld
 
 	mov %rsp, %rdi
 	mov %rdi, %r12
@@ -83,6 +85,21 @@ ENTRY(__kernel_vsyscall)
 	jmp	userspace
 
 END(__kernel_vsyscall)
+
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+/* The host signal return restored the interrupted guest FP registers. */
+ENTRY(sas_fault_resume)
+	call	arch_save_guest_fp
+	jmp	userspace
+END(sas_fault_resume)
+
+ENTRY(sas_deferred_fault)
+	call	arch_save_guest_fp
+	call	os_x86_set_hostfs
+	call	sas_handle_deferred_fault
+	jmp	userspace
+END(sas_deferred_fault)
+#endif
 
 /*
  * common userspace returning routine
@@ -111,7 +128,7 @@ ENTRY(userspace)
 	POP_REGS
 
 	addq	$8, %rsp	/* skip orig_ax */
-	popq	%rcx		/* pt_regs->ip */
+	popq	user_resume_ip(%rip) /* pt_regs->ip; preserve guest rcx */
 	addq	$8, %rsp	/* skip cs */
 	popfq			/* pt_regs->flags */
 	popq	%rsp
@@ -120,6 +137,6 @@ ENTRY(userspace)
 	* not return w/ ret but w/ jmp as the stack is already popped before
 	* entering __kernel_vsyscall
 	*/
-	jmp	*%rcx
+	jmp	*user_resume_ip(%rip)
 
 END(userspace)

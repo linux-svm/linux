@@ -988,6 +988,9 @@ static int do_mprotect_pkey(unsigned long start, size_t len,
 		error = mprotect_fixup(&vmi, &tlb, vma, &prev, nstart, tmp, newflags);
 		if (error)
 			break;
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+		um_tlb_mark_sync(current->mm, nstart, tmp);
+#endif
 
 		tmp = vma_iter_end(&vmi);
 		nstart = tmp;
