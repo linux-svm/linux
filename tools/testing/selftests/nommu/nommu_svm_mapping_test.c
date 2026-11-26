@@ -654,6 +654,35 @@ static int shared_anon_child_unmap_keeps_parent(void)
 	return !munmap(base, page_size) && ok;
 }
 
+static int fork_advice(int advice)
+{
+	volatile unsigned char *data = (void *)new_mapping(1);
+	void *addr = (void *)data;
+	pid_t child;
+	int ok = 0;
+
+	if (addr == MAP_FAILED)
+		return 0;
+	data[0] = 0xa5;
+	if (madvise(addr, page_size, advice)) {
+		ksft_print_msg("madvise(%d): %s\n", advice, strerror(errno));
+		goto out;
+	}
+	child = fork();
+	if (!child) {
+		if (advice == MADV_DONTFORK)
+			_exit(!(madvise(addr, page_size, MADV_NORMAL) == -1 &&
+				errno == ENOMEM));
+		if (data[0] != 0)
+			_exit(1);
+		data[0] = 0x5a;
+		_exit(data[0] != 0x5a);
+	}
+	ok = child_ok(child) && data[0] == 0xa5;
+out:
+	return !munmap(addr, page_size) && ok;
+}
+
 static int mapped_buffer_libc(void)
 {
 	unsigned char *mapping = (unsigned char *)new_mapping(4);
@@ -689,7 +718,7 @@ int main(void)
 	if (!page_size || nommu < 0)
 		ksft_exit_skip("page size or NOMMU status unavailable\n");
 	ksft_print_header();
-	ksft_set_plan(30);
+	ksft_set_plan(32);
 	timed_result(shrink_preserves_data(), "mremap shrink preserves data\n");
 	timed_result(middle_split_preserves_data(),
 		     "munmap middle split preserves both sides\n");
@@ -748,5 +777,7 @@ int main(void)
 		     "file read and write through mapped buffers\n");
 	timed_result(mapped_buffer_libc(),
 		     "memset, memcpy and overlapping memmove cross page boundaries\n");
+	timed_result(fork_advice(MADV_DONTFORK), "DONTFORK omits the child mapping\n");
+	timed_result(fork_advice(MADV_WIPEONFORK), "WIPEONFORK clears the child mapping\n");
 	ksft_finished();
 }
