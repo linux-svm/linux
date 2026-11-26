@@ -7,7 +7,6 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 
 #include "../kselftest.h"
@@ -680,22 +679,6 @@ static int mapped_buffer_libc(void)
 	}
 	return !munmap(mapping, 4 * page_size) && ok;
 }
-
-#define timed_result(test, ...) do {					\
-	struct timespec start, end;					\
-	unsigned int test_num = ksft_test_num() + 1;\
-	int have_start = !clock_gettime(CLOCK_MONOTONIC, &start);		\
-	int passed = (test);						\
-	int have_end = !clock_gettime(CLOCK_MONOTONIC, &end);		\
-									\
-	ksft_test_result(passed, __VA_ARGS__);				\
-	if (have_start && have_end) {					\
-		long long ns = (end.tv_sec - start.tv_sec) * 1000000000LL; \
-									\
-		ns += end.tv_nsec - start.tv_nsec;			\
-		ksft_print_msg("duration_ns %u %lld\n", test_num, ns); \
-	}								\
-} while (0)
 
 int main(void)
 {

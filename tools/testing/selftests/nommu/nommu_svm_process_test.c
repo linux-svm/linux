@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "../kselftest.h"
+#include "nommu.h"
 #include "nommu_svm_user.h"
 
 static unsigned int process_global;
@@ -1024,40 +1025,40 @@ int main(int argc, char **argv)
 	alarm(arm_svm ? 90 : 20);
 	ksft_print_header();
 	ksft_set_plan(arm_svm ? 15 : 17);
-	ksft_test_result(private_fork(), "libc fork isolates heap/global/stack/TLS\n");
-	ksft_test_result(fork_chain_modes(),
+	timed_result(private_fork(), "libc fork isolates heap/global/stack/TLS\n");
+	timed_result(fork_chain_modes(),
 			 "depth-16 fork preserves private snapshots\n");
-	ksft_test_result(exec_child(argv[0], 0),
+	timed_result(exec_child(argv[0], 0),
 			 "fork child exec copies argv/env and resets ELF/TLS\n");
-	ksft_test_result(clone_waitpid() && exec_child(argv[0], 1),
+	timed_result(clone_waitpid() && exec_child(argv[0], 1),
 			 "clone callback exit status and vfork exec\n");
-	ksft_test_result(spawn_on_thread_stack(argv[0]), "posix_spawn from pthread stack\n");
-	ksft_test_result(fork_from_thread(), "fork from pthread keeps child and parent TLS\n");
+	timed_result(spawn_on_thread_stack(argv[0]), "posix_spawn from pthread stack\n");
+	timed_result(fork_from_thread(), "fork from pthread keeps child and parent TLS\n");
 	if (arm_svm)
-		ksft_test_result(signal_frame_fork_cow(),
+		timed_result(signal_frame_fork_cow(),
 				 "fork preserves sibling signal-frame stack under CoW\n");
 	else
 		ksft_test_result_skip("ARM-only signal-frame CoW case\n");
-	ksft_test_result(pthread_self_calls(), "pthread self handle and thread name\n");
-	ksft_test_result(run_thread_case(argv[0], "--pthread-join-initial"),
+	timed_result(pthread_self_calls(), "pthread self handle and thread name\n");
+	timed_result(run_thread_case(argv[0], "--pthread-join-initial"),
 			 "pthread joins the initial thread after pthread_exit\n");
-	ksft_test_result(run_thread_case(argv[0], "--pthread-cancel-self"),
+	timed_result(run_thread_case(argv[0], "--pthread-cancel-self"),
 			 "pthread honors a deferred self-cancel\n");
-	ksft_test_result(pthread_after_fork(), "fork child creates threads with independent TLS\n");
-	ksft_test_result(!svm_test_pointer_identity(), "instrumented global pointer identity\n");
-	ksft_test_result(!svm_test_ptrdiff(), "pointer subtraction after compiler PHI joins\n");
+	timed_result(pthread_after_fork(), "fork child creates threads with independent TLS\n");
+	timed_result(!svm_test_pointer_identity(), "instrumented global pointer identity\n");
+	timed_result(!svm_test_ptrdiff(), "pointer subtraction after compiler PHI joins\n");
 	/* ARM era 2 needs a distinct TCB for CLONE_VM; a signal-frame escape
 	 * also needs an ARM-specific test. Keep both UML cases in the suite.
 	 */
 	if (!arm_svm) {
-		ksft_test_result(spawn_on_clone_stack(argv[0]),
+		timed_result(spawn_on_clone_stack(argv[0]),
 				 "posix_spawn from CLONE_VM stack\n");
-		ksft_test_result(signal_longjmp(),
+		timed_result(signal_longjmp(),
 				 "siglongjmp after SIGUSR1 and unmapped SVM access\n");
 	}
-	ksft_test_result(signal_return_refault(),
+	timed_result(signal_return_refault(),
 			 "SIGSEGV handler return refaults on unmapped SVM access\n");
-	ksft_test_result(bitfield_accesses(argc),
+	timed_result(bitfield_accesses(argc),
 			 "bitfield writes preserve adjacent fields and byte representation\n");
 	ksft_finished();
 }

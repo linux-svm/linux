@@ -27,6 +27,8 @@ static inline long long ksft_monotonic_ns(void)
 			       end_ns - start_ns);				\
 } while (0)
 
+#define timed_result(test, ...) ksft_time_case(ksft_test_result(test, __VA_ARGS__))
+
 /* Returns 1 for NOMMU, 0 for MMU, and -1 if /proc/meminfo is unavailable. */
 static inline int ksft_is_nommu(void)
 {
