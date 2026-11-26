@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include "kselftest.h"
+#include "../kselftest_time.h"
 
 static void dump_maps(void)
 {
@@ -41,6 +41,7 @@ static unsigned long find_base_addr(unsigned long size)
 int main(void)
 {
 	unsigned long base_addr;
+	long long start_ns;
 	unsigned long flags, addr, size, page_size;
 	char *p;
 
@@ -58,6 +59,7 @@ int main(void)
 	/* Check we can map all the areas we need below */
 	addr = base_addr;
 	size = 5 * page_size;
+	start_ns = ksft_monotonic_ns();
 	p = mmap((void *)addr, size, PROT_NONE, flags, -1, 0);
 	if (p == MAP_FAILED) {
 		dump_maps();
@@ -69,9 +71,11 @@ int main(void)
 	}
 	ksft_print_msg("mmap() @ 0x%lx-0x%lx p=%p result=%m\n", addr, addr + size, p);
 	ksft_test_result_pass("mmap() 5*PAGE_SIZE at base\n");
+	ksft_print_elapsed_ns(start_ns);
 
 	addr = base_addr + page_size;
 	size = 3 * page_size;
+	start_ns = ksft_monotonic_ns();
 	p = mmap((void *)addr, size, PROT_NONE, flags, -1, 0);
 	if (p == MAP_FAILED) {
 		dump_maps();
@@ -79,6 +83,7 @@ int main(void)
 	}
 	ksft_print_msg("mmap() @ 0x%lx-0x%lx p=%p result=%m\n", addr, addr + size, p);
 	ksft_test_result_pass("mmap() 3*PAGE_SIZE at base+PAGE_SIZE\n");
+	ksft_print_elapsed_ns(start_ns);
 
 	/*
 	 * Exact same mapping again:
@@ -90,6 +95,7 @@ int main(void)
 	 */
 	addr = base_addr;
 	size = 5 * page_size;
+	start_ns = ksft_monotonic_ns();
 	p = mmap((void *)addr, size, PROT_NONE, flags, -1, 0);
 	if (p != MAP_FAILED) {
 		dump_maps();
@@ -97,6 +103,7 @@ int main(void)
 	}
 	ksft_print_msg("mmap() @ 0x%lx-0x%lx p=%p result=%m\n", addr, addr + size, p);
 	ksft_test_result_pass("Second mmap() 5*PAGE_SIZE at base\n");
+	ksft_print_elapsed_ns(start_ns);
 
 	/*
 	 * Second mapping contained within first:
@@ -109,6 +116,7 @@ int main(void)
 	 */
 	addr = base_addr + (2 * page_size);
 	size = page_size;
+	start_ns = ksft_monotonic_ns();
 	p = mmap((void *)addr, size, PROT_NONE, flags, -1, 0);
 	if (p != MAP_FAILED) {
 		dump_maps();
@@ -116,6 +124,7 @@ int main(void)
 	}
 	ksft_print_msg("mmap() @ 0x%lx-0x%lx p=%p result=%m\n", addr, addr + size, p);
 	ksft_test_result_pass("mmap() 2*PAGE_SIZE at base+PAGE_SIZE\n");
+	ksft_print_elapsed_ns(start_ns);
 
 	/*
 	 * Overlap end of existing mapping:
@@ -127,6 +136,7 @@ int main(void)
 	 */
 	addr = base_addr + (3 * page_size);
 	size = 2 * page_size;
+	start_ns = ksft_monotonic_ns();
 	p = mmap((void *)addr, size, PROT_NONE, flags, -1, 0);
 	if (p != MAP_FAILED) {
 		dump_maps();
@@ -134,6 +144,7 @@ int main(void)
 	}
 	ksft_print_msg("mmap() @ 0x%lx-0x%lx p=%p result=%m\n", addr, addr + size, p);
 	ksft_test_result_pass("mmap() 2*PAGE_SIZE  at base+(3*PAGE_SIZE)\n");
+	ksft_print_elapsed_ns(start_ns);
 
 	/*
 	 * Overlap start of existing mapping:
@@ -145,6 +156,7 @@ int main(void)
 	 */
 	addr = base_addr;
 	size = 2 * page_size;
+	start_ns = ksft_monotonic_ns();
 	p = mmap((void *)addr, size, PROT_NONE, flags, -1, 0);
 	if (p != MAP_FAILED) {
 		dump_maps();
@@ -152,6 +164,7 @@ int main(void)
 	}
 	ksft_print_msg("mmap() @ 0x%lx-0x%lx p=%p result=%m\n", addr, addr + size, p);
 	ksft_test_result_pass("mmap() 2*PAGE_SIZE bytes at base\n");
+	ksft_print_elapsed_ns(start_ns);
 
 	/*
 	 * Adjacent to start of existing mapping:
@@ -163,6 +176,7 @@ int main(void)
 	 */
 	addr = base_addr;
 	size = page_size;
+	start_ns = ksft_monotonic_ns();
 	p = mmap((void *)addr, size, PROT_NONE, flags, -1, 0);
 	if (p == MAP_FAILED) {
 		dump_maps();
@@ -170,6 +184,7 @@ int main(void)
 	}
 	ksft_print_msg("mmap() @ 0x%lx-0x%lx p=%p result=%m\n", addr, addr + size, p);
 	ksft_test_result_pass("mmap() PAGE_SIZE at base\n");
+	ksft_print_elapsed_ns(start_ns);
 
 	/*
 	 * Adjacent to end of existing mapping:
@@ -181,6 +196,7 @@ int main(void)
 	 */
 	addr = base_addr + (4 * page_size);
 	size = page_size;
+	start_ns = ksft_monotonic_ns();
 	p = mmap((void *)addr, size, PROT_NONE, flags, -1, 0);
 	if (p == MAP_FAILED) {
 		dump_maps();
@@ -188,14 +204,17 @@ int main(void)
 	}
 	ksft_print_msg("mmap() @ 0x%lx-0x%lx p=%p result=%m\n", addr, addr + size, p);
 	ksft_test_result_pass("mmap() PAGE_SIZE at base+(4*PAGE_SIZE)\n");
+	ksft_print_elapsed_ns(start_ns);
 
 	addr = base_addr;
 	size = 5 * page_size;
+	start_ns = ksft_monotonic_ns();
 	if (munmap((void *)addr, size) != 0) {
 		dump_maps();
 		ksft_exit_fail_msg("Error: munmap failed!?\n");
 	}
 	ksft_test_result_pass("Base Address unmap() successful\n");
+	ksft_print_elapsed_ns(start_ns);
 
 	ksft_finished();
 }
