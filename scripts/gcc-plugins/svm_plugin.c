@@ -1022,6 +1022,7 @@ static bool get_bitfield_access(tree ref, bitfield_access *access)
           && !TYPE_ATOMIC (type) && is_gimple_addressable (ref)
           && int_size_in_bytes (type) > 0) {
         auto *gsi = static_cast<instrumentation_context *> (data)->gsi;
+        bool copied = false;
         for (unsigned i = 0; i < gimple_call_num_args (call); i++) {
           if (gimple_call_arg (call, i) != ref)
             continue;
@@ -1037,7 +1038,10 @@ static bool get_bitfield_access(tree ref, bitfield_access *access)
           gsi_insert_before (gsi, copy, GSI_SAME_STMT);
           gimple_call_set_arg (call, i, tmp);
           update_stmt (call);
+          copied = true;
         }
+        if (copied)
+          return false;
       }
     }
     if (!is_gimple_assign (stmt))
