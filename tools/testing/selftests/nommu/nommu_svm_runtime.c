@@ -50,6 +50,8 @@ static long raw_syscall(unsigned long nr, unsigned long a1, unsigned long a2,
 #define PRINT(message) raw_syscall(__NR_write, 1, (unsigned long)(message), \
 				 sizeof(message) - 1, 0, 0, 0)
 
+#include "nommu_tap_time.h"
+
 /* Match the SVM helper signature consumed by the GCC plugin. */
 void *sv_virt2phys(const void *address, size_t size)
 {
@@ -1889,6 +1891,7 @@ out:
 
 int svm_test_main(void)
 {
+	long long start_ns;
 	long address, ret;
 	unsigned long bootstrap_pointer;
 	unsigned long reverse = 0;
@@ -1912,72 +1915,73 @@ int svm_test_main(void)
 		return 1;
 	}
 	PRINT("1..47\n");
+	start_ns = tap_clock_ns();
 	address = raw_syscall(__NR_mmap, 0, 8192, PROT_NONE,
 			      MAP_PRIVATE | MAP_ANONYMOUS, -1UL, 0);
 	if ((unsigned long)address < SVM_TEST_ALIAS_BASE ||
 	    (unsigned long)address - SVM_TEST_ALIAS_BASE >= SVM_PT_SPAN ||
 	    (unsigned long)&value < SVM_TEST_ALIAS_BASE ||
 	    (unsigned long)raw_syscall < SVM_TEST_ALIAS_BASE) {
-		PRINT("not ok 1 ELF, stack and bootstrap mmap must use data aliases\n");
+		TAP_RESULT(start_ns, "not ok", 1, "ELF, stack and bootstrap mmap must use data aliases\n");
 		return 1;
 	}
 	bootstrap_pointer = address;
-	PRINT("ok 1 ELF, stack and bootstrap mmap use physical aliases\n");
+	TAP_RESULT(start_ns, "ok", 1, "ELF, stack and bootstrap mmap use physical aliases\n");
 	ret = raw_syscall(__NR_arch_prctl, ARCH_SET_FS,
 			  (unsigned long)&fixture_tcb, 0, 0, 0, 0);
 	if (ret)
 		return 1;
 	ret = raw_syscall(__NR_prctl, PR_SVM_INSTALL_L1_TLS, 48, 0, 0, 0, 0);
 	if (ret != -EINVAL) {
-		PRINT("not ok 2 invalid TLS root offset rejected\n");
+		TAP_RESULT(start_ns, "not ok", 2, "invalid TLS root offset rejected\n");
 		return 1;
 	}
 	address = raw_syscall(__NR_mmap, 0, 4096, PROT_READ | PROT_WRITE,
 			      MAP_PRIVATE | MAP_ANONYMOUS, -1UL, 0);
 	if ((unsigned long)address < SVM_TEST_ALIAS_BASE ||
 	    (unsigned long)address - SVM_TEST_ALIAS_BASE >= SVM_PT_SPAN) {
-		PRINT("not ok 2 failed installation enabled SVM mmap\n");
+		TAP_RESULT(start_ns, "not ok", 2, "failed installation enabled SVM mmap\n");
 		return 1;
 	}
 	raw_syscall(__NR_munmap, address, 4096, 0, 0, 0, 0);
-	PRINT("ok 2 invalid TLS root offset keeps bootstrap mmap physical\n");
+	TAP_RESULT(start_ns, "ok", 2, "invalid TLS root offset keeps bootstrap mmap physical\n");
 	svm_root = NULL;
 	ret = raw_syscall(__NR_prctl, PR_SVM_INSTALL_L1_TLS,
 			  offsetof(__typeof__(fixture_tcb), root), 0, 0, 0, 0);
 	if (ret || !svm_root) {
-		PRINT("not ok 3 TLS root installation failed\n");
+		TAP_RESULT(start_ns, "not ok", 3, "TLS root installation failed\n");
 		return 1;
 	}
 	ret = raw_syscall(__NR_prctl, PR_SVM_PHYS2VIRT, bootstrap_pointer, 4,
 			  (unsigned long)&reverse, 0, 0);
 	if (ret != -ENOENT) {
-		PRINT("not ok 3 bootstrap alias lost native pointer identity\n");
+		TAP_RESULT(start_ns, "not ok", 3, "bootstrap alias lost native pointer identity\n");
 		return 1;
 	}
 	ret = raw_syscall(__NR_mprotect, bootstrap_pointer, 8192,
 			  PROT_READ | PROT_WRITE, 0, 0, 0);
 	if (ret) {
-		PRINT("not ok 3 native alias mprotect upgrade failed\n");
+		TAP_RESULT(start_ns, "not ok", 3, "native alias mprotect upgrade failed\n");
 		return 1;
 	}
 	svm_test_store((void *)bootstrap_pointer, 0x1234abcd);
 	if (svm_test_load((void *)bootstrap_pointer) != 0x1234abcd) {
-		PRINT("not ok 3 native alias plugin access failed after upgrade\n");
+		TAP_RESULT(start_ns, "not ok", 3, "native alias plugin access failed after upgrade\n");
 		return 1;
 	}
-	PRINT("ok 3 native PROT_NONE alias upgrades to readable/writable access\n");
+	TAP_RESULT(start_ns, "ok", 3, "native PROT_NONE alias upgrades to readable/writable access\n");
 	ret = raw_syscall(__NR_execve, 0x211b, 0, 0, 0, 0, 0);
 	if (ret != -EFAULT) {
-		PRINT("not ok 4 invalid native exec pointer rejected\n");
+		TAP_RESULT(start_ns, "not ok", 4, "invalid native exec pointer rejected\n");
 		return 1;
 	}
-	PRINT("ok 4 invalid native exec pointer returns EFAULT\n");
+	TAP_RESULT(start_ns, "ok", 4, "invalid native exec pointer returns EFAULT\n");
 
 	address = raw_syscall(__NR_mmap, 0, 4096, PROT_READ | PROT_WRITE,
 			      MAP_PRIVATE | MAP_ANONYMOUS, -1UL, 0);
 	if (address < 0 || (unsigned long)address < SVM_TEST_VA_BASE ||
 	    (unsigned long)address - SVM_TEST_VA_BASE >= SVM_PT_SPAN) {
-		PRINT("not ok 5 SVM mmap returned no virtual address\n");
+		TAP_RESULT(start_ns, "not ok", 5, "SVM mmap returned no virtual address\n");
 		PRINT("not ok 6 SVM reverse lookup unavailable\n");
 		PRINT("not ok 7 SVM write buffer unavailable\n");
 		PRINT("not ok 8 SVM read buffer unavailable\n");
@@ -1993,24 +1997,24 @@ int svm_test_main(void)
 	value = svm_test_load((void *)address);
 	atomic_ok = svm_test_atomics((void *)(address + 128));
 	if (value == 0x5a17c0deU && atomic_ok)
-		PRINT("ok 5 plugin scalar and atomic accesses use the SVM table\n");
+		TAP_RESULT(start_ns, "ok", 5, "plugin scalar and atomic accesses use the SVM table\n");
 	else
-		PRINT("not ok 5 plugin scalar or atomic access returned wrong data\n");
+		TAP_RESULT(start_ns, "not ok", 5, "plugin scalar or atomic access returned wrong data\n");
 	ret = raw_syscall(__NR_prctl, PR_SVM_PHYS2VIRT,
 		(unsigned long)sv_virt2phys((void *)address, sizeof(value)),
 		sizeof(value), (unsigned long)&reverse, 0, 0);
 	reverse_ok = !ret && reverse == (unsigned long)address;
 	if (reverse_ok)
-		PRINT("ok 6 SVM reverse lookup returns the virtual address\n");
+		TAP_RESULT(start_ns, "ok", 6, "SVM reverse lookup returns the virtual address\n");
 	else
-		PRINT("not ok 6 SVM reverse lookup returned wrong address\n");
+		TAP_RESULT(start_ns, "not ok", 6, "SVM reverse lookup returned wrong address\n");
 	svm_test_store((void *)address, 0x0a782023U); /* TAP comment: "# x\n" */
 	ret = raw_syscall(__NR_write, 1, address, 4, 0, 0, 0);
 	write_ok = ret == 4;
 	if (write_ok)
-		PRINT("ok 7 syscall write reads an SVM VA buffer\n");
+		TAP_RESULT(start_ns, "ok", 7, "syscall write reads an SVM VA buffer\n");
 	else
-		PRINT("not ok 7 syscall write rejected an SVM VA buffer\n");
+		TAP_RESULT(start_ns, "not ok", 7, "syscall write rejected an SVM VA buffer\n");
 	ret = raw_syscall(__NR_pipe2, (unsigned long)pipefd, 0, 0, 0, 0, 0);
 	if (!ret) {
 		ret = raw_syscall(__NR_write, pipefd[1], (unsigned long)"ABCD",
@@ -2024,9 +2028,9 @@ int svm_test_main(void)
 		raw_syscall(__NR_close, pipefd[1], 0, 0, 0, 0, 0);
 	}
 	if (read_ok)
-		PRINT("ok 8 syscall read writes an SVM VA buffer\n");
+		TAP_RESULT(start_ns, "ok", 8, "syscall read writes an SVM VA buffer\n");
 	else
-		PRINT("not ok 8 syscall read rejected an SVM VA buffer\n");
+		TAP_RESULT(start_ns, "not ok", 8, "syscall read rejected an SVM VA buffer\n");
 	{
 		unsigned char *physical = sv_virt2phys((void *)(address + 64), 40);
 		unsigned int i;
@@ -2039,231 +2043,232 @@ int svm_test_main(void)
 				zero_ok = 0;
 	}
 	if (zero_ok)
-		PRINT("ok 9 plugin translates aggregate zeroing\n");
+		TAP_RESULT(start_ns, "ok", 9, "plugin translates aggregate zeroing\n");
 	else
-		PRINT("not ok 9 aggregate zeroing left nonzero data\n");
+		TAP_RESULT(start_ns, "not ok", 9, "aggregate zeroing left nonzero data\n");
 	ret = raw_syscall(__NR_munmap, address, 4096, 0, 0, 0, 0);
 	if (!ret)
-		PRINT("ok 10 SVM munmap accepts the virtual address\n");
+		TAP_RESULT(start_ns, "ok", 10, "SVM munmap accepts the virtual address\n");
 	else
-		PRINT("not ok 10 SVM munmap rejected the virtual address\n");
+		TAP_RESULT(start_ns, "not ok", 10, "SVM munmap rejected the virtual address\n");
 	shrink_ok = svm_test_shrink_mapping(0);
 	if (shrink_ok)
-		PRINT("ok 11 mremap shrink preserves prefix and revokes tail\n");
+		TAP_RESULT(start_ns, "ok", 11, "mremap shrink preserves prefix and revokes tail\n");
 	else
-		PRINT("not ok 11 mremap shrink failed prefix or tail check\n");
+		TAP_RESULT(start_ns, "not ok", 11, "mremap shrink failed prefix or tail check\n");
 	tail_ok = svm_test_shrink_mapping(1);
 	if (tail_ok)
-		PRINT("ok 12 partial munmap preserves prefix and revokes tail\n");
+		TAP_RESULT(start_ns, "ok", 12, "partial munmap preserves prefix and revokes tail\n");
 	else
-		PRINT("not ok 12 partial munmap failed prefix or tail check\n");
+		TAP_RESULT(start_ns, "not ok", 12, "partial munmap failed prefix or tail check\n");
 	head_ok = svm_test_partial_unmap(0);
 	if (head_ok)
-		PRINT("ok 13 head munmap preserves suffix and revokes prefix\n");
+		TAP_RESULT(start_ns, "ok", 13, "head munmap preserves suffix and revokes prefix\n");
 	else
-		PRINT("not ok 13 head munmap failed suffix or prefix check\n");
+		TAP_RESULT(start_ns, "not ok", 13, "head munmap failed suffix or prefix check\n");
 	interior_ok = svm_test_partial_unmap(1);
 	if (interior_ok)
-		PRINT("ok 14 interior munmap splits VMA and preserves both sides\n");
+		TAP_RESULT(start_ns, "ok", 14, "interior munmap splits VMA and preserves both sides\n");
 	else
-		PRINT("not ok 14 interior munmap failed split or survivor check\n");
+		TAP_RESULT(start_ns, "not ok", 14, "interior munmap failed split or survivor check\n");
 	placement_ok = svm_test_va_placement();
 	if (placement_ok)
-		PRINT("ok 15 free and occupied VA hints preserve mappings and errno\n");
+		TAP_RESULT(start_ns, "ok", 15, "free and occupied VA hints preserve mappings and errno\n");
 	else
-		PRINT("not ok 15 VA placement or collision handling failed\n");
+		TAP_RESULT(start_ns, "not ok", 15, "VA placement or collision handling failed\n");
 	multi_ok = svm_test_multi_unmap();
 	if (multi_ok)
-		PRINT("ok 16 range munmap splits both boundaries and crosses VMA holes\n");
+		TAP_RESULT(start_ns, "ok", 16, "range munmap splits both boundaries and crosses VMA holes\n");
 	else
-		PRINT("not ok 16 range munmap failed survivors or hole handling\n");
+		TAP_RESULT(start_ns, "not ok", 16, "range munmap failed survivors or hole handling\n");
 	fixed_ok = svm_test_fixed_replace();
 	if (fixed_ok)
-		PRINT("ok 17 MAP_FIXED replaces the middle and preserves both survivors\n");
+		TAP_RESULT(start_ns, "ok", 17, "MAP_FIXED replaces the middle and preserves both survivors\n");
 	else
-		PRINT("not ok 17 MAP_FIXED replacement or rejection damaged data\n");
+		TAP_RESULT(start_ns, "not ok", 17, "MAP_FIXED replacement or rejection damaged data\n");
 	if (svm_test_file_split(0)) {
-		PRINT("ok 18 file munmap preserves offsets, backing and private data\n");
+		TAP_RESULT(start_ns, "ok", 18, "file munmap preserves offsets, backing and private data\n");
 	} else {
-		PRINT("not ok 18 file munmap lost offsets, backing or private data\n");
+		TAP_RESULT(start_ns, "not ok", 18, "file munmap lost offsets, backing or private data\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_file_split(1)) {
-		PRINT("ok 19 file MAP_FIXED preserves offsets, backing and private data\n");
+		TAP_RESULT(start_ns, "ok", 19, "file MAP_FIXED preserves offsets, backing and private data\n");
 	} else {
-		PRINT("not ok 19 file MAP_FIXED lost offsets, backing or private data\n");
+		TAP_RESULT(start_ns, "not ok", 19, "file MAP_FIXED lost offsets, backing or private data\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_file_split(2)) {
-		PRINT("ok 20 file split and unmap preserve another mapping of shared backing\n");
+		TAP_RESULT(start_ns, "ok", 20, "file split and unmap preserve another mapping of shared backing\n");
 	} else {
-		PRINT("not ok 20 file split or unmap damaged shared backing\n");
+		TAP_RESULT(start_ns, "not ok", 20, "file split or unmap damaged shared backing\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_grow_backing()) {
-		PRINT("ok 21 mremap replaces backing and preserves data on growth failures\n");
+		TAP_RESULT(start_ns, "ok", 21, "mremap replaces backing and preserves data on growth failures\n");
 	} else {
-		PRINT("not ok 21 mremap backing growth or failure handling damaged data\n");
+		TAP_RESULT(start_ns, "not ok", 21, "mremap backing growth or failure handling damaged data\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_move_mapping()) {
-		PRINT("ok 22 mremap maymove preserves data, neighbor and reuses old VA\n");
+		TAP_RESULT(start_ns, "ok", 22, "mremap maymove preserves data, neighbor and reuses old VA\n");
 	} else {
-		PRINT("not ok 22 mremap maymove lost data, neighbor or old VA\n");
+		TAP_RESULT(start_ns, "not ok", 22, "mremap maymove lost data, neighbor or old VA\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_fixed_move()) {
-		PRINT("ok 23 mremap fixed moves into a split destination and rejects overlap\n");
+		TAP_RESULT(start_ns, "ok", 23, "mremap fixed moves into a split destination and rejects overlap\n");
 	} else {
-		PRINT("not ok 23 mremap fixed lost data or accepted invalid overlap\n");
+		TAP_RESULT(start_ns, "not ok", 23, "mremap fixed lost data or accepted invalid overlap\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_file_move()) {
-		PRINT("ok 24 file mremap grows backing and retains private data\n");
+		TAP_RESULT(start_ns, "ok", 24, "file mremap grows backing and retains private data\n");
 	} else {
-		PRINT("not ok 24 file mremap lost file data or private changes\n");
+		TAP_RESULT(start_ns, "not ok", 24, "file mremap lost file data or private changes\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_executable_alias()) {
-		PRINT("ok 25 executable data alias traps valid and invalid syscalls\n");
+		TAP_RESULT(start_ns, "ok", 25, "executable data alias traps valid and invalid syscalls\n");
 	} else {
-		PRINT("not ok 25 executable data alias syscall interception failed\n");
+		TAP_RESULT(start_ns, "not ok", 25, "executable data alias syscall interception failed\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_protection()) {
-		PRINT("ok 26 partial mprotect preserves data, neighbors and access rights\n");
+		TAP_RESULT(start_ns, "ok", 26, "partial mprotect preserves data, neighbors and access rights\n");
 	} else {
-		PRINT("not ok 26 mprotect lost data, neighbors or syscall access rights\n");
+		TAP_RESULT(start_ns, "not ok", 26, "mprotect lost data, neighbors or syscall access rights\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_private_protection()) {
-		PRINT("ok 27 write protection upgrade isolates private file backing\n");
+		TAP_RESULT(start_ns, "ok", 27, "write protection upgrade isolates private file backing\n");
 	} else {
-		PRINT("not ok 27 private protection upgrade modified shared backing\n");
+		TAP_RESULT(start_ns, "not ok", 27, "private protection upgrade modified shared backing\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_fork((void *)bootstrap_pointer)) {
-		PRINT("ok 28 fork isolates native alias, heap, ELF globals, stack and TLS\n");
+		TAP_RESULT(start_ns, "ok", 28, "fork isolates native alias, heap, ELF globals, stack and TLS\n");
 	} else {
-		PRINT("not ok 28 fork native alias or SVM private backing failed\n");
+		TAP_RESULT(start_ns, "not ok", 28, "fork native alias or SVM private backing failed\n");
 		fixed_ok = 0;
 	}
 	raw_syscall(__NR_munmap, bootstrap_pointer, 8192, 0, 0, 0, 0);
 	if (svm_test_shared_fork()) {
-		PRINT("ok 29 shared anonymous fork retains backing across partial unmap\n");
+		TAP_RESULT(start_ns, "ok", 29, "shared anonymous fork retains backing across partial unmap\n");
 	} else {
-		PRINT("not ok 29 shared anonymous fork lost data or backing ownership\n");
+		TAP_RESULT(start_ns, "not ok", 29, "shared anonymous fork lost data or backing ownership\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_protect_grow()) {
-		PRINT("ok 30 mprotect grow flags honor VMA direction and range boundaries\n");
+		TAP_RESULT(start_ns, "ok", 30, "mprotect grow flags honor VMA direction and range boundaries\n");
 	} else {
-		PRINT("not ok 30 mprotect grow flags lost permissions or range boundaries\n");
+		TAP_RESULT(start_ns, "not ok", 30, "mprotect grow flags lost permissions or range boundaries\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_repeated_fork()) {
-		PRINT("ok 31 repeated fork isolates private mappings and child lifetime\n");
+		TAP_RESULT(start_ns, "ok", 31, "repeated fork isolates private mappings and child lifetime\n");
 	} else {
-		PRINT("not ok 31 repeated fork lost private mapping or child cleanup\n");
+		TAP_RESULT(start_ns, "not ok", 31, "repeated fork lost private mapping or child cleanup\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_child_remap()) {
-		PRINT("ok 32 child mremap preserves the parent's private mapping\n");
+		TAP_RESULT(start_ns, "ok", 32, "child mremap preserves the parent's private mapping\n");
 	} else {
-		PRINT("not ok 32 child mremap changed the parent's private mapping\n");
+		TAP_RESULT(start_ns, "not ok", 32, "child mremap changed the parent's private mapping\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_private_file_fork()) {
-		PRINT("ok 33 private file fork isolates child writes from parent and file\n");
+		TAP_RESULT(start_ns, "ok", 33, "private file fork isolates child writes from parent and file\n");
 	} else {
-		PRINT("not ok 33 private file fork changed parent or file backing\n");
+		TAP_RESULT(start_ns, "not ok", 33, "private file fork changed parent or file backing\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_child_unmap()) {
-		PRINT("ok 34 child unmap and reuse preserve the parent's middle page\n");
+		TAP_RESULT(start_ns, "ok", 34, "child unmap and reuse preserve the parent's middle page\n");
 	} else {
-		PRINT("not ok 34 child unmap or reuse changed the parent's middle page\n");
+		TAP_RESULT(start_ns, "not ok", 34, "child unmap or reuse changed the parent's middle page\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_shared_file_fork()) {
-		PRINT("ok 35 shared file fork publishes child writes to parent and file\n");
+		TAP_RESULT(start_ns, "ok", 35, "shared file fork publishes child writes to parent and file\n");
 	} else {
-		PRINT("not ok 35 shared file fork lost the backing update\n");
+		TAP_RESULT(start_ns, "not ok", 35, "shared file fork lost the backing update\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_head_trim_fork()) {
-		PRINT("ok 36 head-trimmed private VMA forks with correct backing offset\n");
+		TAP_RESULT(start_ns, "ok", 36, "head-trimmed private VMA forks with correct backing offset\n");
 	} else {
-		PRINT("not ok 36 head-trimmed fork lost backing offset or isolation\n");
+		TAP_RESULT(start_ns, "not ok", 36, "head-trimmed fork lost backing offset or isolation\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_concurrent_children()) {
-		PRINT("ok 37 concurrent children retain independent private mappings\n");
+		TAP_RESULT(start_ns, "ok", 37, "concurrent children retain independent private mappings\n");
 	} else {
-		PRINT("not ok 37 concurrent children changed each other's private mappings\n");
+		TAP_RESULT(start_ns, "not ok", 37, "concurrent children changed each other's private mappings\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_fixed_move_oom()) {
-		PRINT("ok 38 rejected fixed mremap preserves occupied destination\n");
+		TAP_RESULT(start_ns, "ok", 38, "rejected fixed mremap preserves occupied destination\n");
 	} else {
-		PRINT("not ok 38 rejected fixed mremap removed destination\n");
+		TAP_RESULT(start_ns, "not ok", 38, "rejected fixed mremap removed destination\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_nonexact_mremap()) {
-		PRINT("ok 39 partial no-op mremap preserves both pages\n");
+		TAP_RESULT(start_ns, "ok", 39, "partial no-op mremap preserves both pages\n");
 	} else {
-		PRINT("not ok 39 mremap partial old range damaged the VMA\n");
+		TAP_RESULT(start_ns, "not ok", 39, "mremap partial old range damaged the VMA\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_expand_tail_unmap()) {
-		PRINT("ok 40 tail munmap after mremap growth preserves the prefix\n");
+		TAP_RESULT(start_ns, "ok", 40, "tail munmap after mremap growth preserves the prefix\n");
 	} else {
-		PRINT("not ok 40 tail munmap after mremap growth lost the prefix\n");
+		TAP_RESULT(start_ns, "not ok", 40, "tail munmap after mremap growth lost the prefix\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_protection_fault()) {
-		PRINT("ok 41 read-only write and PROT_NONE read fault in children\n");
+		TAP_RESULT(start_ns, "ok", 41, "read-only write and PROT_NONE read fault in children\n");
 	} else {
-		PRINT("not ok 41 SVM protection fault or parent data check failed\n");
+		TAP_RESULT(start_ns, "not ok", 41, "SVM protection fault or parent data check failed\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_exit_cleanup_churn()) {
-		PRINT("ok 42 exit_mmap reclaims child mappings without changing parent\n");
+		TAP_RESULT(start_ns, "ok", 42, "exit_mmap reclaims child mappings without changing parent\n");
 	} else {
-		PRINT("not ok 42 child mapping churn or exit cleanup failed\n");
+		TAP_RESULT(start_ns, "not ok", 42, "child mapping churn or exit cleanup failed\n");
 		fixed_ok = 0;
 	}
 	if (SVM_TEST_COMMON_MM) {
 		PRINT("ok 43 # SKIP SHARE05 is a NOMMU ABI; MAP_SHARED is covered by 29 and 35\n");
 	} else if (svm_test_share_helper()) {
-		PRINT("ok 43 SHARE05 controls fork visibility and clear\n");
+		TAP_RESULT(start_ns, "ok", 43, "SHARE05 controls fork visibility and clear\n");
 	} else {
-		PRINT("not ok 43 SHARE05 fork visibility or clear failed\n");
+		TAP_RESULT(start_ns, "not ok", 43, "SHARE05 fork visibility or clear failed\n");
 		fixed_ok = 0;
 	}
 	if (SVM_TEST_COMMON_MM) {
 		PRINT("ok 44 # SKIP SHARE05 is a NOMMU ABI; MAP_SHARED is covered by 29 and 35\n");
 	} else if (svm_test_share_partial_unmap()) {
-		PRINT("ok 44 SHARE05 partial unmap revokes future-fork sharing\n");
+		TAP_RESULT(start_ns, "ok", 44, "SHARE05 partial unmap revokes future-fork sharing\n");
 	} else {
-		PRINT("not ok 44 SHARE05 partial unmap retained fork sharing\n");
+		TAP_RESULT(start_ns, "not ok", 44, "SHARE05 partial unmap retained fork sharing\n");
 		fixed_ok = 0;
 	}
 	if (SVM_TEST_COMMON_MM) {
 		PRINT("ok 45 # SKIP SHARE05 is a NOMMU ABI; MAP_SHARED is covered by 29 and 35\n");
 	} else if (svm_test_share_move_failure()) {
-		PRINT("ok 45 SHARE05 fixed-move refusal preserves both mappings\n");
+		TAP_RESULT(start_ns, "ok", 45, "SHARE05 fixed-move refusal preserves both mappings\n");
 	} else {
-		PRINT("not ok 45 SHARE05 fixed-move rollback or sharing failed\n");
+		TAP_RESULT(start_ns, "not ok", 45, "SHARE05 fixed-move rollback or sharing failed\n");
 		fixed_ok = 0;
 	}
 	PRINT("ok 46 # SKIP T05: protected CLONE_VM/thread semantics deferred\n");
+	start_ns = tap_clock_ns();
 	if (SVM_TEST_COMMON_MM) {
 		PRINT("ok 47 # SKIP SHARE05 is a NOMMU ABI; MAP_SHARED is covered by 29 and 35\n");
 	} else if (svm_test_share_old_child_split()) {
-		PRINT("ok 47 SHARE05 old child retains shared pages after parent split\n");
+		TAP_RESULT(start_ns, "ok", 47, "SHARE05 old child retains shared pages after parent split\n");
 	} else {
-		PRINT("not ok 47 SHARE05 old child lost pages or future fork policy\n");
+		TAP_RESULT(start_ns, "not ok", 47, "SHARE05 old child lost pages or future fork policy\n");
 		fixed_ok = 0;
 	}
 	return value != 0x5a17c0deU || !atomic_ok || !reverse_ok ||

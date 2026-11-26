@@ -23,7 +23,7 @@ include ../lib.mk
 $(OUTPUT)/nommu_svm_access.o: nommu_svm_access.c nommu_svm_user.h $(SVM_PLUGIN)
 	$(CC) $(SVM_CFLAGS) -fplugin=$(SVM_PLUGIN) -c $< -o $@
 
-$(OUTPUT)/nommu_svm_runtime.o: nommu_svm_runtime.c nommu_svm_user.h
+$(OUTPUT)/nommu_svm_runtime.o: nommu_svm_runtime.c nommu_tap_time.h nommu_svm_user.h
 	$(CC) $(SVM_CFLAGS) $(if $(filter 1,$(SVM_SELFTEST_COMMON_MM)),-DSVM_TEST_COMMON_MM=1) -c $< -o $@
 
 $(OUTPUT)/nommu_svm_start.o: nommu_svm_start.S
@@ -45,7 +45,7 @@ $(OUTPUT)/nommu_svm_runner: $(OUTPUT)/nommu_svm_runner.o \
 	$(CC) -nostdlib -static-pie -Wl,--no-dynamic-linker $^ -o $@
 
 # PID-1 regression probe: native addresses must trap before SVM activation.
-$(OUTPUT)/nommu_sas_syscall_test.o: nommu_sas_syscall_test.c nommu_svm_runner.h
+$(OUTPUT)/nommu_sas_syscall_test.o: nommu_sas_syscall_test.c nommu_tap_time.h nommu_svm_runner.h
 	$(CC) $(SVM_CFLAGS) -c $< -o $@
 
 $(OUTPUT)/nommu_sas_syscall_test: $(OUTPUT)/nommu_sas_syscall_test.o \
@@ -56,7 +56,7 @@ $(OUTPUT)/nommu_sas_syscall_test: $(OUTPUT)/nommu_sas_syscall_test.o \
 SVM_FUTEX_UAPI ?= $(SVM_SRCTREE)/usr/include
 EXTRA_CLEAN += $(OUTPUT)/nommu_svm_futex_test.o $(OUTPUT)/nommu_svm_futex_test
 
-$(OUTPUT)/nommu_svm_futex_test.o: nommu_svm_futex_test.c nommu_svm_user.h
+$(OUTPUT)/nommu_svm_futex_test.o: nommu_svm_futex_test.c nommu_tap_time.h nommu_svm_user.h
 	$(CC) -I$(SVM_FUTEX_UAPI) $(SVM_CFLAGS) -c $< -o $@
 
 $(OUTPUT)/nommu_svm_futex_test: $(OUTPUT)/nommu_svm_access.o \

@@ -25,6 +25,8 @@ static long raw_syscall(unsigned long nr, unsigned long a1, unsigned long a2,
 #define PRINT(message) raw_syscall(__NR_write, 1, (unsigned long)(message), \
 				 sizeof(message) - 1, 0, 0, 0)
 
+#include "nommu_tap_time.h"
+
 static int mode_matches(const char *argument, const char *mode)
 {
 	while (*argument && *argument == *mode) {
@@ -36,6 +38,7 @@ static int mode_matches(const char *argument, const char *mode)
 
 int svm_runner_main(int argc, char **argv)
 {
+	long long start_ns;
 	/* x86-64: mov $__NR_getpid,%eax; syscall; ret. */
 	static const unsigned char code[] = {
 		0xb8, __NR_getpid, 0, 0, 0, 0x0f, 0x05, 0xc3,
@@ -57,11 +60,12 @@ int svm_runner_main(int argc, char **argv)
 		PRINT("TAP version 13\n1..2\n");
 	else
 		PRINT("TAP version 13\n1..3\n");
+	start_ns = tap_clock_ns();
 	if (raw_syscall(__NR_getpid, 0, 0, 0, 0, 0, 0) != 1) {
-		PRINT("not ok 1 native PID1 syscall was not intercepted\n");
+		TAP_RESULT(start_ns, "not ok", 1, "native PID1 syscall was not intercepted\n");
 		return 1;
 	}
-	PRINT("ok 1 native PID1 syscall is intercepted\n");
+	TAP_RESULT(start_ns, "ok", 1, "native PID1 syscall is intercepted\n");
 	for (n = 0; n < SAS_SYSCALL_PAGES; n++) {
 		unsigned char *page;
 		unsigned int i;
@@ -94,9 +98,9 @@ int svm_runner_main(int argc, char **argv)
 				4096, 0, 0, 0, 0))
 			ok = 0;
 	if (ok)
-		PRINT("ok 2 syscalls on 512 native executable pages are intercepted\n");
+		TAP_RESULT(start_ns, "ok", 2, "syscalls on 512 native executable pages are intercepted\n");
 	else
-		PRINT("not ok 2 executable page interception or cleanup failed\n");
+		TAP_RESULT(start_ns, "not ok", 2, "executable page interception or cleanup failed\n");
 	if (expected >= 0) {
 		if (ok && rewritten)
 			PRINT("ok 3 executable syscall bytes and repeat calls match mode\n");

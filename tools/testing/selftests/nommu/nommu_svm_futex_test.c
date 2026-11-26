@@ -39,6 +39,8 @@ static long raw_syscall(unsigned long nr, unsigned long a1, unsigned long a2,
 #define PRINT(message) raw_syscall(__NR_write, 1, (unsigned long)(message), \
 				 sizeof(message) - 1, 0, 0, 0)
 
+#include "nommu_tap_time.h"
+
 /* Same helper and two-level table walk as the existing 42-case fixture. */
 void *sv_virt2phys(const void *address, size_t size)
 {
@@ -153,9 +155,11 @@ unmap:
 
 int svm_test_main(void)
 {
+	long long start_ns;
 	long ret;
 
 	PRINT("TAP version 13\n1..1\n");
+	start_ns = tap_clock_ns();
 	ret = raw_syscall(__NR_prctl, PR_GET_SVM_L1_TABLE,
 			  (unsigned long)&svm_root, 0, 0, 0, 0);
 	if (ret || !svm_root)
@@ -169,12 +173,12 @@ int svm_test_main(void)
 	if (ret || !svm_root)
 		goto bootstrap_failed;
 	if (wake_op_cow()) {
-		PRINT("ok 1 FUTEX_WAKE_OP prepares private COW after fork\n");
+		TAP_RESULT(start_ns, "ok", 1, "FUTEX_WAKE_OP prepares private COW after fork\n");
 		return 0;
 	}
-	PRINT("not ok 1 FUTEX_WAKE_OP prepares private COW after fork\n");
+	TAP_RESULT(start_ns, "not ok", 1, "FUTEX_WAKE_OP prepares private COW after fork\n");
 	return 1;
 bootstrap_failed:
-	PRINT("not ok 1 SVM root and TLS bootstrap\n");
+	TAP_RESULT(start_ns, "not ok", 1, "SVM root and TLS bootstrap\n");
 	return 1;
 }
