@@ -4593,7 +4593,8 @@ static void split_scalar_access(gimple *stmt, instrumentation_context *context)
             if (emit_te22_resets && te22_reset_set_enabled && !run_at_o0
                 && gimple_code (stmt) == GIMPLE_ASM)
               append_te22_asm_record (as_a<gasm *> (stmt));
-            else if (emit_site_records && gimple_code (stmt) == GIMPLE_ASM)
+            else if ((emit_site_records || warn_uncovered)
+                     && gimple_code (stmt) == GIMPLE_ASM)
               report_inline_asm_record_gap (stmt);
 
             /* GCC requires returns-twice calls to remain the first real
