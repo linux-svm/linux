@@ -15,7 +15,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "kselftest.h"
+#include "kselftest_time.h"
 #include "vm_util.h"
 
 unsigned long page_size;
@@ -414,14 +414,14 @@ int main(void)
 		 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	BUG_ON(page_buffer == MAP_FAILED, "unable to mmap a page.");
 
-	mremap_dontunmap_simple();
-	mremap_dontunmap_simple_shmem();
-	mremap_dontunmap_simple_fixed();
-	mremap_dontunmap_partial_mapping();
-	mremap_dontunmap_partial_mapping_overwrite();
-	mremap_dontunmap_mlock("onfault self-merge", 1, 1, 0, MLOCK_ONFAULT);
-	mremap_dontunmap_mlock("partial", 3, 2, 1, 0);
-	mremap_dontunmap_mlock("onfault partial", 3, 2, 1, MLOCK_ONFAULT);
+	ksft_time_case(mremap_dontunmap_simple());
+	ksft_time_case(mremap_dontunmap_simple_shmem());
+	ksft_time_case(mremap_dontunmap_simple_fixed());
+	ksft_time_case(mremap_dontunmap_partial_mapping());
+	ksft_time_case(mremap_dontunmap_partial_mapping_overwrite());
+	ksft_time_case(mremap_dontunmap_mlock("onfault self-merge", 1, 1, 0, MLOCK_ONFAULT));
+	ksft_time_case(mremap_dontunmap_mlock("partial", 3, 2, 1, 0));
+	ksft_time_case(mremap_dontunmap_mlock("onfault partial", 3, 2, 1, MLOCK_ONFAULT));
 
 	BUG_ON(munmap(page_buffer, page_size) == -1,
 	       "unable to unmap page buffer");

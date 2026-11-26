@@ -16,8 +16,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "../kselftest.h"
-#include "../nommu/nommu.h"
+#include "../kselftest_time.h"
 #include "uml_test_helpers.h"
 
 #ifndef __x86_64__

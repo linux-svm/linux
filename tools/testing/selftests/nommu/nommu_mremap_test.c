@@ -8,7 +8,7 @@
 #include <errno.h>
 #include <string.h>
 #include <limits.h>
-#include "kselftest.h"
+#include "kselftest_time.h"
 #include "nommu.h"
 
 #include <sys/vfs.h>

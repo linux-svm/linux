@@ -18,7 +18,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "../kselftest.h"
+#include "../kselftest_time.h"
 #include "nommu.h"
 #include "nommu_svm_user.h"
 
