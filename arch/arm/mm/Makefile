@@ -11,6 +11,9 @@ KASAN_SANITIZE_mmu.o		:= n
 
 # Page tables for user space only: the kernel side stays as on !MMU (nommu.o).
 obj-$(CONFIG_SVM)	+= soft-mmu.o pgd.o mmap.o
+ifeq ($(CONFIG_KUNIT),y)
+obj-$(CONFIG_SVM)	+= svm_tcb_test.o
+endif
 
 ifneq ($(CONFIG_ARM_HW_MMU),y)
 obj-y				+= nommu.o
