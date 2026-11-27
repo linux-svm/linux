@@ -393,8 +393,9 @@ out:
 
 static int svm_test_executable_alias(void)
 {
-	long address, pid, ret;
+	long address, rx_address = -1, pid, ret;
 	long (*function)(void);
+	long (*rx_function)(void);
 	int ok;
 
 	address = raw_syscall(__NR_mmap, 0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
@@ -413,6 +414,26 @@ static int svm_test_executable_alias(void)
 	svm_test_store((void *)(address + 1), ~0U);
 	if (ok)
 		ok = function() == -ENOSYS;
+	rx_address = raw_syscall(__NR_mmap, 0, 4096, PROT_READ | PROT_WRITE,
+				 MAP_PRIVATE | MAP_ANONYMOUS, -1UL, 0);
+	if (rx_address < 0)
+		ok = 0;
+	if (ok) {
+		/* endbr64; mov $42, %eax; ret */
+		svm_test_store((void *)rx_address, 0xfa1e0ff3);
+		svm_test_store((void *)(rx_address + 4), 0x00002ab8);
+		svm_test_store((void *)(rx_address + 8), 0xc3000000);
+		ret = raw_syscall(__NR_mprotect, rx_address, 4096,
+				  PROT_READ | PROT_EXEC, 0, 0, 0);
+		ok = !ret;
+	}
+	if (ok) {
+		rx_function = sv_virt2phys((void *)rx_address, 12);
+		ok = (unsigned long)rx_function == rx_address + SVM_PT_SPAN &&
+			rx_function() == 42;
+	}
+	if (rx_address >= 0)
+		ok &= !raw_syscall(__NR_munmap, rx_address, 4096, 0, 0, 0, 0);
 	ret = raw_syscall(__NR_munmap, address, 4096, 0, 0, 0, 0);
 	return ok && !ret;
 }
@@ -2129,9 +2150,10 @@ int svm_test_main(void)
 		fixed_ok = 0;
 	}
 	if (svm_test_executable_alias()) {
-		TAP_RESULT(start_ns, "ok", 25, "executable data alias traps valid and invalid syscalls\n");
+		TAP_RESULT(start_ns, "ok", 25,
+			   "executable SVM alias gains RX after mprotect\n");
 	} else {
-		TAP_RESULT(start_ns, "not ok", 25, "executable data alias syscall interception failed\n");
+		TAP_RESULT(start_ns, "not ok", 25, "executable alias syscall or mprotect failed\n");
 		fixed_ok = 0;
 	}
 	if (svm_test_protection()) {

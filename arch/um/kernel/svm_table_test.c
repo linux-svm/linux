@@ -273,9 +273,15 @@ out_mm:
 
 static void uml_svm_data_alias_test(struct kunit *test)
 {
+	static const u8 code[] = {
+		0xf3, 0x0f, 0x1e, 0xfa, /* endbr64 */
+		0xb8, 0x2a, 0x00, 0x00, 0x00, /* mov $42, %eax */
+		0xc3, /* ret */
+	};
 	struct mm_struct *first, *second;
 	unsigned long va, second_va, first_backing, second_backing;
 	void *alias = (void *)UM_NOMMU_SVM_ALIAS_BASE;
+	int (*execute)(void);
 	u32 value = 0, replacement = 0xaabbccdd;
 	long ret;
 
@@ -377,6 +383,22 @@ static void uml_svm_data_alias_test(struct kunit *test)
 							       sizeof(value)), 0L);
 		KUNIT_EXPECT_EQ(test, value, 0xabcdef01U);
 	}
+	if (ret)
+		goto out;
+	memcpy((void *)(first_backing + PAGE_SIZE), code, sizeof(code));
+	kthread_use_mm(first);
+	ret = sys_mprotect(va + PAGE_SIZE, PAGE_SIZE, PROT_READ | PROT_EXEC);
+	kthread_unuse_mm(first);
+	KUNIT_EXPECT_EQ(test, ret, 0L);
+	if (ret)
+		goto out;
+	ret = uml_svm_table_activate(first);
+	KUNIT_EXPECT_EQ(test, ret, 0L);
+	if (ret)
+		goto out;
+	/* Execute through the host alias, not the guest virtual address. */
+	execute = alias + PAGE_SIZE;
+	KUNIT_EXPECT_EQ(test, execute(), 42);
 out:
 	uml_svm_table_activate(NULL);
 	mmput(second);
