@@ -98,6 +98,7 @@ unsigned int xlat_cause_k = 8;
 bool binding_counters;
 bool xlat_r10a;
 bool libc_local_translator;
+bool musl_jump_buffers;
 unsigned int next_xlat_source_id = 1;
 bool te22_note_probe_only;
 std::string te22_builddir;
@@ -4279,30 +4280,42 @@ static bool get_bitfield_access(tree ref, bitfield_access *access)
     else
       {
         tree decl = gimple_call_fndecl (call);
-        if (!decl || !fndecl_built_in_p (decl, BUILT_IN_NORMAL)
-            || !DECL_NAME (decl))
-          return;
-        const char *name = IDENTIFIER_POINTER (DECL_NAME (decl));
-        if (std::strncmp (name, "__atomic_", 9) != 0
-            && std::strncmp (name, "__sync_", 7) != 0)
-          return;
-
-        const char *suffix = std::strrchr (name, '_');
-        if (suffix)
+        if (libc_local_translator && decl && DECL_NAME (decl)
+            && gimple_call_num_args (call) == 8
+            && std::strcmp (IDENTIFIER_POINTER (DECL_NAME (decl)),
+                            "__syscall_cp_asm") == 0)
           {
-            if (std::strcmp (suffix, "_1") == 0) size = 1;
-            else if (std::strcmp (suffix, "_2") == 0) size = 2;
-            else if (std::strcmp (suffix, "_4") == 0) size = 4;
-            else if (std::strcmp (suffix, "_8") == 0) size = 8;
-            else if (std::strcmp (suffix, "_16") == 0) size = 16;
+            tree arg = gimple_call_arg (call, 0);
+            if (POINTER_TYPE_P (TREE_TYPE (arg)))
+              size = int_size_in_bytes (integer_type_node);
           }
-        if (std::strcmp (name, "__atomic_test_and_set") == 0
-            || std::strcmp (name, "__atomic_clear") == 0)
-          size = 1;
-        /* compare_exchange also reads and, on failure, writes *expected.
-           Desired pointer values in pointer atomics are data, not accesses. */
-        count = std::strncmp (name, "__atomic_compare_exchange_",
-                                           26) == 0 ? 2 : 1;
+        if (!size && (!decl || !fndecl_built_in_p (decl, BUILT_IN_NORMAL)
+                      || !DECL_NAME (decl)))
+          return;
+        if (!size)
+          {
+            const char *name = IDENTIFIER_POINTER (DECL_NAME (decl));
+            if (std::strncmp (name, "__atomic_", 9) != 0
+                && std::strncmp (name, "__sync_", 7) != 0)
+              return;
+
+            const char *suffix = std::strrchr (name, '_');
+            if (suffix)
+              {
+                if (std::strcmp (suffix, "_1") == 0) size = 1;
+                else if (std::strcmp (suffix, "_2") == 0) size = 2;
+                else if (std::strcmp (suffix, "_4") == 0) size = 4;
+                else if (std::strcmp (suffix, "_8") == 0) size = 8;
+                else if (std::strcmp (suffix, "_16") == 0) size = 16;
+              }
+            if (std::strcmp (name, "__atomic_test_and_set") == 0
+                || std::strcmp (name, "__atomic_clear") == 0)
+              size = 1;
+            /* compare_exchange also reads and, on failure, writes *expected.
+               Desired pointer values in pointer atomics are data, not accesses. */
+            count = std::strncmp (name, "__atomic_compare_exchange_",
+                                               26) == 0 ? 2 : 1;
+          }
       }
     if (!size || !gimple_call_num_args (call))
       return;
@@ -4332,6 +4345,121 @@ static bool get_bitfield_access(tree ref, bitfield_access *access)
       }
     update_stmt (call);
   }
+
+/* Only the musl atomic templates with known memory effects are handled
+   here. A generic "m" constraint can also describe an address calculation. */
+static void instrument_musl_atomic_asm (gimple *stmt,
+                                        instrumentation_context *context)
+{
+  if (!libc_local_translator || gimple_code (stmt) != GIMPLE_ASM
+      || !LOCATION_FILE (gimple_location (stmt))
+      || strcmp (lbasename (LOCATION_FILE (gimple_location (stmt))),
+                 "atomic_arch.h") != 0)
+    return;
+  gasm *asm_stmt = as_a<gasm *> (stmt);
+  const char *code = gimple_asm_string (asm_stmt);
+  if (strncmp (code, "lock ; ", 7) != 0
+      && strncmp (code, "xchg ", 5) != 0
+      && strcmp (code, "mov %1, %0 ; lock ; orl $0,(%%rsp)") != 0)
+    return;
+
+  tree original = NULL_TREE, replacement = NULL_TREE;
+  for (unsigned int output = 0; output < 2; ++output)
+    {
+      unsigned int count = output ? gimple_asm_noutputs (asm_stmt)
+                                  : gimple_asm_ninputs (asm_stmt);
+      for (unsigned int i = 0; i < count; ++i)
+        {
+          tree op = output ? gimple_asm_output_op (asm_stmt, i)
+                           : gimple_asm_input_op (asm_stmt, i);
+          const char *constraint
+            = TREE_STRING_POINTER (TREE_VALUE (TREE_PURPOSE (op)));
+          if (strcmp (constraint, output ? "=m" : "m") != 0)
+            continue;
+          tree ref = TREE_VALUE (op);
+          if (original && operand_equal_p (original, ref, OEP_MATCH_SIDE_EFFECTS))
+            {
+              TREE_VALUE (op) = replacement;
+              continue;
+            }
+          HOST_WIDE_INT size = int_size_in_bytes (TREE_TYPE (ref));
+          if (size <= 0 || size > 8 || (!handled_component_p (ref) && TREE_CODE (ref) != MEM_REF
+                                && !DECL_P (ref)))
+            {
+              error_at (gimple_location (stmt),
+                        "SVM musl atomic asm has an unsupported memory operand");
+              return;
+            }
+          tree addr = force_gimple_operand_gsi (
+              context->gsi, fold_convert (const_ptr_type_node,
+                                         build_fold_addr_expr (ref)),
+              true, NULL_TREE, true, GSI_SAME_STMT);
+          gcall *translate = gimple_build_call (get_sv_virt2phys_decl (), 2,
+              addr, build_int_cst (size_type_node, size));
+          tree physical = make_ssa_name (ptr_type_node, translate);
+          gimple_call_set_lhs (translate, physical);
+          gimple_set_location (translate, gimple_location (stmt));
+          gsi_insert_before (context->gsi, translate, GSI_SAME_STMT);
+          update_stmt (translate);
+          original = ref;
+          tree pointer_type = build_pointer_type (TREE_TYPE (ref));
+          replacement = build2 (MEM_REF, TREE_TYPE (ref), physical,
+                                build_int_cst (pointer_type, 0));
+          TREE_THIS_VOLATILE (replacement) = TREE_THIS_VOLATILE (ref);
+          TREE_VALUE (op) = replacement;
+        }
+    }
+  update_stmt (stmt);
+}
+
+/* musl's x86-64 __clone writes below the aligned stack top before
+   entering the kernel, and passes the same address to the syscall.  */
+static void instrument_clone_stack(gimple *stmt,
+                                   instrumentation_context *context)
+{
+#if !defined (TARGET_80387) || !defined (TARGET_64BIT)
+  return;
+#else
+  if (!TARGET_64BIT || POINTER_SIZE != 64)
+    return;
+  if (!libc_local_translator || !is_gimple_call (stmt))
+    return;
+  gcall *call = as_a<gcall *> (stmt);
+  tree decl = gimple_call_fndecl (call);
+  if (!decl || !DECL_NAME (decl)
+      || std::strcmp (IDENTIFIER_POINTER (DECL_NAME (decl)), "__clone") != 0
+      || gimple_call_num_args (call) != 4
+      || std::strcmp (lbasename (main_input_filename),
+                 "posix_spawn.c") != 0)
+    return;
+
+  tree stack = gimple_call_arg (call, 1);
+  if (!POINTER_TYPE_P (TREE_TYPE (stack)))
+    return;
+  tree width = build_int_cst (size_type_node, 16);
+  tree top = fold_build2 (BIT_AND_EXPR, size_type_node,
+                         fold_convert (size_type_node, stack),
+                         build_int_cst (size_type_node, -16));
+  tree slot = fold_build2 (MINUS_EXPR, size_type_node, top, width);
+  tree addr = force_gimple_operand_gsi (
+      context->gsi, fold_convert (const_ptr_type_node, slot),
+      true, NULL_TREE, true, GSI_SAME_STMT);
+  gcall *translate = gimple_build_call (get_sv_virt2phys_decl (), 2,
+                                       addr, width);
+  tree physical = make_ssa_name (ptr_type_node, translate);
+  gimple_call_set_lhs (translate, physical);
+  gimple_set_location (translate, gimple_location (stmt));
+  gsi_insert_before (context->gsi, translate, GSI_SAME_STMT);
+  update_stmt (translate);
+  tree converted = fold_build2 (POINTER_PLUS_EXPR, ptr_type_node,
+                                physical, width);
+  converted = force_gimple_operand_gsi (
+      context->gsi, fold_convert (TREE_TYPE (stack), converted),
+      true, NULL_TREE, true, GSI_SAME_STMT);
+  gimple_call_set_arg (call, 1, converted);
+  update_stmt (call);
+#endif
+}
 
 /* Keep builtin va_copy semantics; only descriptor addresses need rebasing. */
 static void instrument_va_copy(gimple *stmt, instrumentation_context *context)
@@ -4613,6 +4741,8 @@ static void split_scalar_access(gimple *stmt, instrumentation_context *context)
 					   on_store, on_addr);
 	    instrument_remaining_addrs (stmt, &context);
 	    instrument_atomic_call (stmt, &context);
+	    instrument_clone_stack (stmt, &context);
+	    instrument_musl_atomic_asm (stmt, &context);
 		instrument_va_copy(stmt, &context);
 
 	  }
@@ -4811,6 +4941,117 @@ mark_site_template_exact (rtx asm_operands)
   ASM_OPERANDS_TEMPLATE (asm_operands) = updated;
   return true;
 }
+
+/* Stage the libc ABI buffer on the caller's native stack. Run before CFG
+   construction so GCC sees the original returns-twice call and both edges. */
+struct svm_musl_jump_pass : gimple_opt_pass
+{
+  explicit svm_musl_jump_pass (gcc::context *ctxt)
+      : gimple_opt_pass (data, ctxt) {}
+  static const pass_data data;
+
+  unsigned int execute (function *fun) override
+  {
+    gimple_seq body = gimple_body (fun->decl);
+#ifdef TARGET_ARM
+    /* Translate once before the exclusive sequence, including its retries. */
+    const char *file = DECL_SOURCE_FILE (fun->decl);
+    const char *name = IDENTIFIER_POINTER (DECL_NAME (fun->decl));
+    if (libc_local_translator && file && TARGET_HAVE_LDREX
+        && (TARGET_ARM || arm_arch_thumb2)
+        && !strcmp (lbasename (file), "atomic.h")
+        && (!strcmp (name, "a_cas") || !strcmp (name, "a_swap")
+            || !strcmp (name, "a_fetch_add") || !strcmp (name, "a_fetch_and")
+            || !strcmp (name, "a_fetch_or")))
+      {
+        tree arg = DECL_ARGUMENTS (fun->decl);
+        tree type = TREE_TYPE (arg);
+        tree raw = create_tmp_var (const_ptr_type_node, "svm_atomic_raw");
+        tree translated = create_tmp_var (ptr_type_node, "svm_atomic_addr");
+        gimple_stmt_iterator first = gsi_start (body);
+        gsi_insert_before (&first, gimple_build_assign (raw, NOP_EXPR, arg),
+                           GSI_SAME_STMT);
+        gcall *call = gimple_build_call (
+            software_virtual_memory_pass::get_sv_virt2phys_decl (), 2, raw,
+            build_int_cst (size_type_node,
+                           int_size_in_bytes (TREE_TYPE (type))));
+        gimple_call_set_lhs (call, translated);
+        gsi_insert_before (&first, call, GSI_SAME_STMT);
+        gsi_insert_before (&first, gimple_build_assign (arg, NOP_EXPR, translated),
+                           GSI_SAME_STMT);
+        gimple_set_body (fun->decl, body);
+      }
+#endif
+    if (!musl_jump_buffers)
+      return 0;
+
+    for (gimple_stmt_iterator it = gsi_start (body);
+         !gsi_end_p (it); gsi_next (&it))
+      {
+        gcall *call = dyn_cast<gcall *> (gsi_stmt (it));
+        tree decl = call ? gimple_call_fndecl (call) : NULL_TREE;
+        if (!decl || !DECL_NAME (decl) || !gimple_call_num_args (call))
+          continue;
+        const char *name = IDENTIFIER_POINTER (DECL_NAME (decl));
+        bool save = !strcmp (name, "setjmp") || !strcmp (name, "_setjmp")
+                    || !strcmp (name, "sigsetjmp") || !strcmp (name, "__sigsetjmp");
+        bool restore = !strcmp (name, "longjmp") || !strcmp (name, "_longjmp")
+                       || !strcmp (name, "siglongjmp");
+        if (!save && !restore)
+          continue;
+        tree original = gimple_call_arg (call, 0);
+        tree args = TYPE_ARG_TYPES (TREE_TYPE (decl));
+        tree pointer = args ? TREE_VALUE (args) : TREE_TYPE (original);
+        if (!POINTER_TYPE_P (pointer))
+          continue;
+        tree type = TREE_TYPE (pointer);
+        if (TREE_CODE (type) != RECORD_TYPE)
+          continue;
+        tree type_name = TYPE_NAME (type);
+        if (type_name && TREE_CODE (type_name) == TYPE_DECL)
+          type_name = DECL_NAME (type_name);
+        if (!type_name || TREE_CODE (type_name) != IDENTIFIER_NODE
+            || strcmp (IDENTIFIER_POINTER (type_name), "__jmp_buf_tag"))
+          continue;
+        HOST_WIDE_INT size = int_size_in_bytes (type);
+        if (size <= 0)
+          continue;
+        tree scratch = create_tmp_var (type, "svm_jump_buffer");
+        TREE_ADDRESSABLE (scratch) = 1;
+        tree native = build_fold_addr_expr (scratch);
+        gimple_call_set_arg (call, 0, native);
+        gcall *copy = gimple_build_call (software_virtual_memory_pass::svm_aggregate_copy_decl (), 3,
+            save ? original : native, save ? native : original,
+            build_int_cst (size_type_node, size));
+        gimple_set_location (copy, gimple_location (call));
+        if (restore)
+          {
+            gsi_insert_before (&it, copy, GSI_SAME_STMT);
+            continue;
+          }
+        tree destination = gimple_call_lhs (call);
+        tree result = create_tmp_var (TREE_TYPE (TREE_TYPE (decl)),
+                                      "svm_jump_result");
+        gimple_call_set_lhs (call, result);
+        tree initial = create_artificial_label (gimple_location (call));
+        tree done = create_artificial_label (gimple_location (call));
+        gsi_insert_after (&it, gimple_build_cond (EQ_EXPR, result,
+                          build_zero_cst (TREE_TYPE (result)), initial, done),
+                          GSI_NEW_STMT);
+        gsi_insert_after (&it, gimple_build_label (initial), GSI_NEW_STMT);
+        gsi_insert_after (&it, copy, GSI_NEW_STMT);
+        gsi_insert_after (&it, gimple_build_label (done), GSI_NEW_STMT);
+        if (destination)
+          gsi_insert_after (&it, gimple_build_assign (destination, result),
+                            GSI_NEW_STMT);
+      }
+    gimple_set_body (fun->decl, body);
+    return 0;
+  }
+};
+const pass_data svm_musl_jump_pass::data = {
+  GIMPLE_PASS, "svm_musl_jump", OPTGROUP_NONE, TV_NONE, 0, 0, 0, 0, 0
+};
 
 struct svm_site_association_pass : rtl_opt_pass
 {
@@ -5109,6 +5350,8 @@ plugin_init (struct plugin_name_args *plugin_info,
       else if (std::strcmp (plugin_info->argv[i].key,
                             "libc-local-translator") == 0)
         libc_local_translator = true;
+      else if (std::strcmp (plugin_info->argv[i].key, "musl-jump-buffers") == 0)
+        musl_jump_buffers = true;
       else if (std::strcmp (plugin_info->argv[i].key, "elide-budget") == 0)
         {
           const char *v = plugin_info->argv[i].value; char *end = NULL;
@@ -5229,6 +5472,15 @@ plugin_init (struct plugin_name_args *plugin_info,
 		     /* event */ PLUGIN_INFO,
 		     /* callback */ NULL,
 		     /* user_data */ &eukl_gcc_plugin_info);
+
+  if (musl_jump_buffers || libc_local_translator)
+    {
+      register_pass_info jump_info = {
+        new svm_musl_jump_pass (g), "cfg", 1, PASS_POS_INSERT_BEFORE
+      };
+      register_callback (plugin_info->base_name, PLUGIN_PASS_MANAGER_SETUP,
+                         NULL, &jump_info);
+    }
 
   /* Match ASan's late placement in the optimized pipeline.  */
   struct register_pass_info pass_info;
