@@ -98,7 +98,7 @@ unsigned int xlat_cause_k = 8;
 bool binding_counters;
 bool xlat_r10a;
 bool libc_local_translator;
-bool musl_jump_buffers;
+bool jump_buffer_staging;
 unsigned int next_xlat_source_id = 1;
 bool te22_note_probe_only;
 std::string te22_builddir;
@@ -4346,21 +4346,30 @@ static bool get_bitfield_access(tree ref, bitfield_access *access)
     update_stmt (call);
   }
 
-/* Only the musl atomic templates with known memory effects are handled
-   here. A generic "m" constraint can also describe an address calculation. */
-static void instrument_musl_atomic_asm (gimple *stmt,
-                                        instrumentation_context *context)
+/* An "m" constraint alone also admits address-only instructions. */
+static void instrument_atomic_asm (gimple *stmt,
+                                   instrumentation_context *context)
 {
-  if (!libc_local_translator || gimple_code (stmt) != GIMPLE_ASM
-      || !LOCATION_FILE (gimple_location (stmt))
-      || strcmp (lbasename (LOCATION_FILE (gimple_location (stmt))),
-                 "atomic_arch.h") != 0)
+#if defined (TARGET_80387) && defined (TARGET_64BIT)
+  if (!libc_local_translator || gimple_code (stmt) != GIMPLE_ASM)
     return;
   gasm *asm_stmt = as_a<gasm *> (stmt);
   const char *code = gimple_asm_string (asm_stmt);
-  if (strncmp (code, "lock ; ", 7) != 0
-      && strncmp (code, "xchg ", 5) != 0
-      && strcmp (code, "mov %1, %0 ; lock ; orl $0,(%%rsp)") != 0)
+  static const char *const templates[] = {
+    "lock ; cmpxchg %3, %1",
+    "xchg %0, %1",
+    "lock ; xadd %0, %1",
+    "lock ; and %1, %0",
+    "lock ; or %1, %0",
+    "lock ; incl %0",
+    "lock ; decl %0",
+    "mov %1, %0 ; lock ; orl $0,(%%rsp)",
+  };
+  bool supported = false;
+  for (const char *pattern : templates)
+    if (!strcmp (code, pattern))
+      supported = true;
+  if (!supported)
     return;
 
   tree original = NULL_TREE, replacement = NULL_TREE;
@@ -4410,6 +4419,7 @@ static void instrument_musl_atomic_asm (gimple *stmt,
         }
     }
   update_stmt (stmt);
+#endif
 }
 
 /* musl's x86-64 __clone writes below the aligned stack top before
@@ -4429,8 +4439,8 @@ static void instrument_clone_stack(gimple *stmt,
   if (!decl || !DECL_NAME (decl)
       || std::strcmp (IDENTIFIER_POINTER (DECL_NAME (decl)), "__clone") != 0
       || gimple_call_num_args (call) != 4
-      || std::strcmp (lbasename (main_input_filename),
-                 "posix_spawn.c") != 0)
+      || std::strcmp (IDENTIFIER_POINTER (DECL_NAME (current_function_decl)),
+                      "posix_spawn") != 0)
     return;
 
   tree stack = gimple_call_arg (call, 1);
@@ -4742,7 +4752,7 @@ static void split_scalar_access(gimple *stmt, instrumentation_context *context)
 	    instrument_remaining_addrs (stmt, &context);
 	    instrument_atomic_call (stmt, &context);
 	    instrument_clone_stack (stmt, &context);
-	    instrument_musl_atomic_asm (stmt, &context);
+	    instrument_atomic_asm (stmt, &context);
 		instrument_va_copy(stmt, &context);
 
 	  }
@@ -4944,9 +4954,9 @@ mark_site_template_exact (rtx asm_operands)
 
 /* Stage the libc ABI buffer on the caller's native stack. Run before CFG
    construction so GCC sees the original returns-twice call and both edges. */
-struct svm_musl_jump_pass : gimple_opt_pass
+struct svm_jump_buffer_pass : gimple_opt_pass
 {
-  explicit svm_musl_jump_pass (gcc::context *ctxt)
+  explicit svm_jump_buffer_pass (gcc::context *ctxt)
       : gimple_opt_pass (data, ctxt) {}
   static const pass_data data;
 
@@ -4955,16 +4965,24 @@ struct svm_musl_jump_pass : gimple_opt_pass
     gimple_seq body = gimple_body (fun->decl);
 #ifdef TARGET_ARM
     /* Translate once before the exclusive sequence, including its retries. */
-    const char *file = DECL_SOURCE_FILE (fun->decl);
-    const char *name = IDENTIFIER_POINTER (DECL_NAME (fun->decl));
-    if (libc_local_translator && file && TARGET_HAVE_LDREX
-        && (TARGET_ARM || arm_arch_thumb2)
-        && !strcmp (lbasename (file), "atomic.h")
-        && (!strcmp (name, "a_cas") || !strcmp (name, "a_swap")
-            || !strcmp (name, "a_fetch_add") || !strcmp (name, "a_fetch_and")
-            || !strcmp (name, "a_fetch_or")))
+    tree arg = DECL_ARGUMENTS (fun->decl);
+    bool load_linked = false, store_conditional = false;
+    if (libc_local_translator && TARGET_HAVE_LDREX && arg
+        && POINTER_TYPE_P (TREE_TYPE (arg)))
+      for (gimple_stmt_iterator it = gsi_start (body);
+           !gsi_end_p (it); gsi_next (&it))
+        {
+          gcall *call = dyn_cast<gcall *> (gsi_stmt (it));
+          tree decl = call ? gimple_call_fndecl (call) : NULL_TREE;
+          if (!decl || !DECL_NAME (decl) || !gimple_call_num_args (call)
+              || gimple_call_arg (call, 0) != arg)
+            continue;
+          const char *name = IDENTIFIER_POINTER (DECL_NAME (decl));
+          load_linked |= !strcmp (name, "a_ll");
+          store_conditional |= !strcmp (name, "a_sc");
+        }
+    if (load_linked && store_conditional)
       {
-        tree arg = DECL_ARGUMENTS (fun->decl);
         tree type = TREE_TYPE (arg);
         tree raw = create_tmp_var (const_ptr_type_node, "svm_atomic_raw");
         tree translated = create_tmp_var (ptr_type_node, "svm_atomic_addr");
@@ -4982,7 +5000,7 @@ struct svm_musl_jump_pass : gimple_opt_pass
         gimple_set_body (fun->decl, body);
       }
 #endif
-    if (!musl_jump_buffers)
+    if (!jump_buffer_staging)
       return 0;
 
     for (gimple_stmt_iterator it = gsi_start (body);
@@ -5049,8 +5067,8 @@ struct svm_musl_jump_pass : gimple_opt_pass
     return 0;
   }
 };
-const pass_data svm_musl_jump_pass::data = {
-  GIMPLE_PASS, "svm_musl_jump", OPTGROUP_NONE, TV_NONE, 0, 0, 0, 0, 0
+const pass_data svm_jump_buffer_pass::data = {
+  GIMPLE_PASS, "svm_jump_buffer", OPTGROUP_NONE, TV_NONE, 0, 0, 0, 0, 0
 };
 
 struct svm_site_association_pass : rtl_opt_pass
@@ -5350,8 +5368,8 @@ plugin_init (struct plugin_name_args *plugin_info,
       else if (std::strcmp (plugin_info->argv[i].key,
                             "libc-local-translator") == 0)
         libc_local_translator = true;
-      else if (std::strcmp (plugin_info->argv[i].key, "musl-jump-buffers") == 0)
-        musl_jump_buffers = true;
+      else if (std::strcmp (plugin_info->argv[i].key, "jump-buffer-staging") == 0)
+        jump_buffer_staging = true;
       else if (std::strcmp (plugin_info->argv[i].key, "elide-budget") == 0)
         {
           const char *v = plugin_info->argv[i].value; char *end = NULL;
@@ -5473,10 +5491,10 @@ plugin_init (struct plugin_name_args *plugin_info,
 		     /* callback */ NULL,
 		     /* user_data */ &eukl_gcc_plugin_info);
 
-  if (musl_jump_buffers || libc_local_translator)
+  if (jump_buffer_staging || libc_local_translator)
     {
       register_pass_info jump_info = {
-        new svm_musl_jump_pass (g), "cfg", 1, PASS_POS_INSERT_BEFORE
+        new svm_jump_buffer_pass (g), "cfg", 1, PASS_POS_INSERT_BEFORE
       };
       register_callback (plugin_info->base_name, PLUGIN_PASS_MANAGER_SETUP,
                          NULL, &jump_info);
