@@ -422,7 +422,7 @@ static int svm_test_executable_alias(void)
 		/* endbr64; mov $42, %eax; ret */
 		svm_test_store((void *)rx_address, 0xfa1e0ff3);
 		svm_test_store((void *)(rx_address + 4), 0x00002ab8);
-		svm_test_store((void *)(rx_address + 8), 0xc3000000);
+		svm_test_store((void *)(rx_address + 8), 0x0000c300);
 		ret = raw_syscall(__NR_mprotect, rx_address, 4096,
 				  PROT_READ | PROT_EXEC, 0, 0, 0);
 		ok = !ret;
