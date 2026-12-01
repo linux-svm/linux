@@ -78,6 +78,8 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	if (stack == 0)
 		goto out;
 
+	/* dup_mm() initially copies the parent's host PID. */
+	new_id->pid = -1;
 	new_id->stack = stack;
 	new_id->syscall_data_len = 0;
 	new_id->syscall_fd_num = 0;
@@ -97,6 +99,8 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	return 0;
 
  out_free:
+	scoped_guard(spinlock_irqsave, &mm_list_lock)
+		list_del(&mm->context.list);
 	free_pages(new_id->stack, ilog2(STUB_DATA_PAGES));
  out:
 	return ret;

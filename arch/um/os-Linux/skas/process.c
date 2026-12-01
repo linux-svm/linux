@@ -468,7 +468,7 @@ int start_userspace(struct mm_id *mm_id)
 		err = -errno;
 		printk(UM_KERN_ERR "%s : socketpair failed, errno = %d\n",
 		       __func__, errno);
-		return err;
+		goto out_unmap;
 	}
 
 	if (using_seccomp)
@@ -536,7 +536,8 @@ out_close:
 	close(tramp_data.sockpair[1]);
 
 	mm_id->pid = -1;
-
+out_unmap:
+	munmap(stack, UM_KERN_PAGE_SIZE);
 	return err;
 }
 
