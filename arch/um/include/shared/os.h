@@ -201,7 +201,7 @@ extern void report_enomem(void);
 extern void __noreturn os_exit(bool reboot);
 
 /* process.c */
-pid_t os_reap_child(void);
+pid_t os_reap_child(int *status);
 extern void os_alarm_process(int pid);
 extern void os_kill_process(int pid, int reap_child);
 extern void os_kill_ptraced_process(int pid, int reap_child);
