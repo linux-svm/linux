@@ -423,6 +423,14 @@ void __init linux_main(int argc, char **argv, char **envp)
 	 */
 	task_size = task_size & PGDIR_MASK;
 
+	/*
+	 * On x86-64 the independently exec'd stub can have its initial
+	 * stack in the same pages as the parent kernel's stack. Place
+	 * the stub just beyond the PGD-aligned guest address space.
+	 */
+	if (IS_ENABLED(CONFIG_X86_64) && IS_ENABLED(CONFIG_MMU))
+		stub_start = task_size;
+
 	/* OS sanity checks that need to happen before the kernel runs */
 	os_early_checks();
 
