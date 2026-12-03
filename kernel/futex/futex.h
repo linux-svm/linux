@@ -26,12 +26,11 @@
 
 #define FLAGS_SIZE_MASK		0x0003
 
-#ifdef CONFIG_MMU
+#if defined(CONFIG_MMU) || defined(CONFIG_SVM)
 # define FLAGS_SHARED		0x0010
 #else
 /*
- * NOMMU does not have per process address space. Let the compiler optimize
- * code away.
+ * Native NOMMU has one address space. SVM retains the requested sharing flag.
  */
 # define FLAGS_SHARED		0x0000
 #endif
@@ -43,12 +42,39 @@
 #define FLAGS_ROBUST_UNLOCK	0x0400
 #define FLAGS_ROBUST_LIST32	0x0800
 
+#if defined(CONFIG_SVM) && (!defined(CONFIG_MMU) || \
+	(defined(CONFIG_ARM_MPU) && !defined(CONFIG_ARM_HW_MMU)))
+bool futex_svm_mm(struct mm_struct *mm);
+int futex_svm_resolve_key(struct mm_struct *mm, unsigned long address,
+			  unsigned int size, bool write,
+			  unsigned long *va, unsigned long *pa,
+			  bool *shared_mapping);
+#else
+static inline bool futex_svm_mm(struct mm_struct *mm)
+{
+	return false;
+}
+
+static inline int futex_svm_resolve_key(struct mm_struct *mm, unsigned long address,
+					unsigned int size, bool write,
+					unsigned long *va, unsigned long *pa,
+					bool *shared_mapping)
+{
+	return -EOPNOTSUPP;
+}
+#endif
+
+static inline bool futex_has_shared_keys(void)
+{
+	return IS_ENABLED(CONFIG_MMU) || futex_svm_mm(current->mm);
+}
+
 /* FUTEX_ to FLAGS_ */
 static inline unsigned int futex_to_flags(unsigned int op)
 {
 	unsigned int flags = FLAGS_SIZE_32;
 
-	if (!(op & FUTEX_PRIVATE_FLAG))
+	if (!(op & FUTEX_PRIVATE_FLAG) && futex_has_shared_keys())
 		flags |= FLAGS_SHARED;
 
 	if (op & FUTEX_CLOCK_REALTIME)
@@ -70,7 +96,7 @@ static inline unsigned int futex2_to_flags(unsigned int flags2)
 {
 	unsigned int flags = flags2 & FUTEX2_SIZE_MASK;
 
-	if (!(flags2 & FUTEX2_PRIVATE))
+	if (!(flags2 & FUTEX2_PRIVATE) && futex_has_shared_keys())
 		flags |= FLAGS_SHARED;
 
 	if (flags2 & FUTEX2_NUMA)
@@ -302,6 +328,11 @@ static inline int futex_cmpxchg_value_locked(u32 *curval, u32 __user *uaddr, u32
 static inline int futex_get_value_locked(u32 *dest, u32 __user *from)
 {
 	guard(pagefault)();
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU) && \
+	defined(CONFIG_ARM_MPU) && !defined(CONFIG_ARM_HW_MMU)
+	if (futex_svm_mm(current->mm))
+		return raw_copy_from_user(dest, from, sizeof(*dest)) ? -EFAULT : 0;
+#endif
 	return get_user_inline(*dest, from);
 }
 

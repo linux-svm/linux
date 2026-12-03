@@ -515,7 +515,8 @@ static int attach_to_pi_owner(u32 __user *uaddr, u32 uval, union futex_key *key,
 		return ret;
 	}
 
-	if (IS_ENABLED(CONFIG_MMU) && futex_key_is_private(key)) {
+	if ((IS_ENABLED(CONFIG_MMU) || futex_svm_mm(current->mm)) &&
+	    futex_key_is_private(key)) {
 		/*
 		 * A private futex key holds a pointer to the waiter's mm
 		 * without holding a reference on it. So it must not be attached
