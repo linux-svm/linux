@@ -36,4 +36,19 @@ config GCC_PLUGIN_LATENT_ENTROPY
 	   * https://grsecurity.net/
 	   * https://pax.grsecurity.net/
 
+config GCC_PLUGIN_SVM
+	bool "Build the SVM address-translation plugin"
+	depends on ARM || UML_NOMMU_SAS
+	depends on SVM_PAGETABLE
+	help
+	  Build the SVM memory-access transformation plugin in the kernel
+	  tree. Instrumented programs require a matching SVM runtime.
+
+config GCC_PLUGIN_SVM_ARM_ABI_OPTION
+	bool "Use the SVM ARM ABI option in a patched GCC"
+	depends on GCC_PLUGIN_SVM && ARM
+	help
+	  Select this only when the target GCC includes the SVM ARM ABI
+	  extension. The plugin then reads GCC's x_arm_svm_abi option.
+
 endif
