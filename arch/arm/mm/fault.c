@@ -31,7 +31,9 @@ bool copy_from_kernel_nofault_allowed(const void *unsafe_src, size_t size)
 {
 	unsigned long addr = (unsigned long)unsafe_src;
 
-	return addr >= TASK_SIZE && ULONG_MAX - addr >= size;
+	/* Soft-MMU kernel pointers are physical, without a TASK_SIZE split. */
+	return (!IS_ENABLED(CONFIG_ARM_HW_MMU) || addr >= TASK_SIZE) &&
+	       ULONG_MAX - addr >= size;
 }
 
 /*

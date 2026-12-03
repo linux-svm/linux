@@ -11,7 +11,11 @@
 # include <linux/mm_types.h>
 #endif
 
-#ifdef CONFIG_MMU
+#if defined(CONFIG_SVM)
+
+#include <asm/tlbflush-softmmu.h>
+
+#elif defined(CONFIG_MMU)
 
 #include <asm/glue.h>
 

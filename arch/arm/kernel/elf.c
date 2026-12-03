@@ -103,6 +103,9 @@ EXPORT_SYMBOL(elf_set_personality);
  */
 int arm_elf_read_implies_exec(int executable_stack)
 {
+	/* SVM is strictly W^X: data never becomes executable implicitly. */
+	if (IS_ENABLED(CONFIG_SVM))
+		return 0;
 	if (executable_stack == EXSTACK_DEFAULT)
 		return 1;
 	if (cpu_architecture() < CPU_ARCH_ARMv6)
@@ -124,7 +127,9 @@ void elf_fdpic_arch_lay_out_mm(struct elf_fdpic_params *exec_params,
 	interp_params->load_addr = ELF_ET_DYN_BASE;
 	*start_stack = TASK_SIZE - SZ_16M;
 
-	if ((exec_params->flags & ELF_FDPIC_FLAG_ARRANGEMENT) == ELF_FDPIC_FLAG_INDEPENDENT) {
+	/* SVM places each segment by its kind: they stay independent. */
+	if (!IS_ENABLED(CONFIG_SVM) &&
+	    (exec_params->flags & ELF_FDPIC_FLAG_ARRANGEMENT) == ELF_FDPIC_FLAG_INDEPENDENT) {
 		exec_params->flags &= ~ELF_FDPIC_FLAG_ARRANGEMENT;
 		exec_params->flags |= ELF_FDPIC_FLAG_CONSTDISP;
 	}

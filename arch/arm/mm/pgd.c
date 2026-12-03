@@ -16,7 +16,7 @@
 
 #include "mm.h"
 
-#ifdef CONFIG_ARM_LPAE
+#if defined(CONFIG_ARM_LPAE) || defined(CONFIG_SVM)
 #define _pgd_alloc(mm)		kmalloc_objs(pgd_t, PTRS_PER_PGD, GFP_KERNEL | __GFP_ZERO)
 #define _pgd_free(mm, pgd)	kfree(pgd)
 #else
@@ -80,7 +80,8 @@ pgd_t *pgd_alloc(struct mm_struct *mm)
 #endif /* CONFIG_KASAN */
 #endif /* CONFIG_LPAE */
 
-	if (!vectors_high()) {
+	/* Software page tables do not map hardware exception vectors. */
+	if (!vectors_high() && !IS_ENABLED(CONFIG_SVM)) {
 		/*
 		 * On ARM, first page must always be allocated since it
 		 * contains the machine vectors. The vectors are always high

@@ -412,9 +412,17 @@ static inline void fix_kernmem_perms(void) { }
 
 void free_initmem(void)
 {
+	bool keep_initmem = pmsav8_keep_initmem();
+
 	fix_kernmem_perms();
 
 	poison_init_mem(__init_begin, __init_end - __init_begin);
+	if (keep_initmem) {
+		pr_info("Keeping unused kernel image (initmem) memory: %luK reserved for PMSAv8 PL0 protection\n",
+			(unsigned long)(__init_end - __init_begin) >> 10);
+		return;
+	}
+
 	if (!machine_is_integrator() && !machine_is_cintegrator())
 		free_initmem_default(-1);
 }

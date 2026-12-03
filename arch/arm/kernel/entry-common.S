@@ -16,6 +16,20 @@
 
 	.equ	NR_syscalls, __NR_syscalls
 
+	/*
+	 * Install the user MPU table of tsk->active_mm: the last call before
+	 * restore_user_regs at both return sites, after everything that needs
+	 * the kernel's table.  Preserves r0-r3, ip and lr.
+	 */
+	.macro	svm_mpu_ret_to_user
+#ifdef CONFIG_ARM_MPU_TRANSPARENT_EXPAND
+	stmdb	sp!, {r0-r3, ip, lr}
+	ldr	r0, [tsk, #TSK_ACTIVE_MM]
+	bl	pmsav8_switch_to_user
+	ldmia	sp!, {r0-r3, ip, lr}
+#endif
+	.endm
+
 #include "entry-header.S"
 
 saved_psr	.req	r8
@@ -46,6 +60,7 @@ __ret_fast_syscall:
 	movs	r1, r1, lsl #16
 	bne	fast_work_pending
 
+	svm_mpu_ret_to_user
 	restore_user_regs fast = 1, offset = S_OFF
  UNWIND(.fnend		)
 ENDPROC(ret_fast_syscall)
@@ -122,6 +137,7 @@ no_work_pending:
 #ifdef CONFIG_KSTACK_ERASE
 	bl	stackleak_erase_on_task_stack
 #endif
+	svm_mpu_ret_to_user
 	restore_user_regs fast = 0, offset = 0
 ENDPROC(ret_to_user_from_irq)
 ENDPROC(ret_to_user)
@@ -171,6 +187,11 @@ ENDPROC(vector_bhb_bpiall_swi)
 ENTRY(vector_swi)
 #ifdef CONFIG_CPU_V7M
 	v7m_exception_entry
+#ifdef CONFIG_ARM_MPU_TRANSPARENT_EXPAND
+	stmdb   sp!, {r0-r3, ip, lr}
+	bl	pmsav8_switch_to_kernel
+	ldmia	sp!, {r0-r3, ip, lr}
+#endif
 #else
 	sub	sp, sp, #PT_REGS_SIZE
 	stmia	sp, {r0 - r12}			@ Calling r0 - r12

@@ -34,6 +34,10 @@
 #include <asm/spectre.h>
 #include <asm/unistd.h>
 #include <asm/traps.h>
+#include <linux/svm.h>
+#include <linux/svm_fault.h>
+#include <uapi/asm/svm_fault.h>
+#include <asm/svm-user-walk.h>
 #include <asm/ptrace.h>
 #include <asm/unwind.h>
 #include <asm/tls.h>
@@ -647,12 +651,59 @@ asmlinkage int arm_syscall(int no, struct pt_regs *regs)
 		regs->ARM_cpsr |= MODE32_BIT;
 		return regs->ARM_r0;
 
+#ifdef CONFIG_SVM
+	/*
+	 * The first loader relocations run before a software walk is possible.
+	 * In resolve mode return the PA after checking the current mm's PTE.
+	 */
+	case NR(svm_fault): {
+		unsigned long addr = regs->ARM_r0;
+		unsigned int flags = regs->ARM_r1;
+		bool write = flags & __ARM_SVM_FAULT_WRITE;
+		int signo = SIGSEGV;
+		int err;
+
+		if (flags == __ARM_SVM_FAULT_RESOLVE_VA) {
+			unsigned long va, pa;
+
+			va = svm_user_pa_to_va(current->mm, addr);
+			if (va)
+				return va;
+			err = svm_user_resolve(addr, false, &pa, NULL);
+			return err ? err : addr;
+		}
+		if (flags & ~(__ARM_SVM_FAULT_WRITE | __ARM_SVM_FAULT_RESOLVE))
+			return -EINVAL;
+		if (flags & __ARM_SVM_FAULT_RESOLVE) {
+			unsigned long pa;
+
+			err = svm_user_resolve(addr, write, &pa, NULL);
+			return err ? err : pa;
+		}
+#ifdef CONFIG_SVM_HARDWARE_PROTECTION
+		err = arm_svm_user_walk_fault(addr, write, &signo);
+#else
+		err = svm_user_fault(addr, write ? FAULT_FLAG_WRITE : 0, &signo);
+#endif
+		if (err == -EFAULT)
+			force_sig_fault(signo, signo == SIGBUS ? BUS_ADRERR : SEGV_MAPERR,
+					(void __user *)addr);
+		return err;
+	}
+#endif
+
 	case NR(set_tls):
 		set_tls(regs->ARM_r0);
 		return 0;
 
-	case NR(get_tls):
+	case NR(get_tls): {
+#ifdef CONFIG_SVM
+		atomic_long_inc(&svm_stats_get_tls_calls);
+		atomic_long_inc(&current->mm->svm_mm_stats[
+				SVM_MM_STAT_GET_TLS_CALLS]);
+#endif
 		return current_thread_info()->tp_value[0];
+	}
 
 	default:
 		/* Calls 9f00xx..9f07ff are defined to return -ENOSYS

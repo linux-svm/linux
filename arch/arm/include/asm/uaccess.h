@@ -5,6 +5,11 @@
 #ifndef _ASMARM_UACCESS_H
 #define _ASMARM_UACCESS_H
 
+/* SVM: no hardware translates a user address for the kernel. */
+#ifdef CONFIG_SVM
+#include <asm/uaccess-softmmu.h>
+#else
+
 /*
  * User space memory access functions
  */
@@ -601,6 +606,22 @@ __clear_user(void __user *addr, unsigned long n)
 	return n;
 }
 
+#elif defined(CONFIG_ARM_SVM_TABLE)
+#include <asm/svm_table.h>
+
+static inline unsigned long
+raw_copy_from_user(void *to, const void __user *from, unsigned long n)
+{
+	return arm_svm_copy_user(to, (unsigned long)from, n, false, false);
+}
+
+static inline unsigned long
+raw_copy_to_user(void __user *to, const void *from, unsigned long n)
+{
+	return arm_svm_copy_user((void *)from, (unsigned long)to, n, true, false);
+}
+
+#define __clear_user(addr, n) arm_svm_copy_user(NULL, (unsigned long)(addr), n, true, true)
 #else
 static inline unsigned long
 raw_copy_from_user(void *to, const void __user *from, unsigned long n)
@@ -625,9 +646,70 @@ static inline unsigned long __must_check clear_user(void __user *to, unsigned lo
 	return n;
 }
 
+#ifdef CONFIG_ARM_SVM_TABLE
+#undef __get_user
+#undef get_user
+#undef __get_user_err
+#undef __put_user
+#undef put_user
+
+static inline void *arm_svm_scalar_bytes(void *value, unsigned int storage,
+					 unsigned int size)
+{
+	if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+		return (char *)value + storage - size;
+	return value;
+}
+
+#define __get_user(x, ptr) ({						\
+	__typeof__(ptr) __svm_pointer = (ptr);				\
+	__long_type(*__svm_pointer) __svm_value = 0;			\
+	unsigned long __svm_left;						\
+	__chk_user_ptr(__svm_pointer);					\
+	BUILD_BUG_ON(sizeof(*__svm_pointer) != 1 &&			\
+		     sizeof(*__svm_pointer) != 2 &&			\
+		     sizeof(*__svm_pointer) != 4 &&			\
+		     sizeof(*__svm_pointer) != 8);			\
+	__svm_left = arm_svm_copy_user(					\
+		arm_svm_scalar_bytes(&__svm_value, sizeof(__svm_value),	\
+				     sizeof(*__svm_pointer)),		\
+		(unsigned long)__svm_pointer, sizeof(*__svm_pointer),	\
+		false, false);						\
+	(x) = (__force __typeof__(*__svm_pointer))				\
+		(__svm_left ? 0 : __svm_value);				\
+	__svm_left ? -EFAULT : 0;						\
+})
+#define get_user(x, ptr) ({ might_fault(); __get_user(x, ptr); })
+#define __get_user_err(x, ptr, err, t) do {				\
+	(void)sizeof(t);							\
+	if (__get_user(x, ptr))						\
+		(err) = -EFAULT;						\
+} while (0)
+#define __put_user(x, ptr) ({						\
+	__typeof__(ptr) __svm_pointer = (ptr);				\
+	__long_type(*__svm_pointer) __svm_value =				\
+		(__force __long_type(*__svm_pointer))(x);			\
+	unsigned long __svm_left;						\
+	__chk_user_ptr(__svm_pointer);					\
+	BUILD_BUG_ON(sizeof(*__svm_pointer) != 1 &&			\
+		     sizeof(*__svm_pointer) != 2 &&			\
+		     sizeof(*__svm_pointer) != 4 &&			\
+		     sizeof(*__svm_pointer) != 8);			\
+	__svm_left = arm_svm_copy_user(					\
+		arm_svm_scalar_bytes(&__svm_value, sizeof(__svm_value),	\
+				     sizeof(*__svm_pointer)),		\
+		(unsigned long)__svm_pointer, sizeof(*__svm_pointer),	\
+		true, false);						\
+	__svm_left ? -EFAULT : 0;						\
+})
+#define put_user(x, ptr) ({ might_fault(); __put_user(x, ptr); })
+#endif
+
 /* These are from lib/ code, and use __get_user() and friends */
 extern long strncpy_from_user(char *dest, const char __user *src, long count);
 
 extern __must_check long strnlen_user(const char __user *str, long n);
+
+#endif /* CONFIG_SVM */
 
 #endif /* _ASMARM_UACCESS_H */

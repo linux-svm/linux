@@ -109,7 +109,7 @@ static inline void __pmd_populate(pmd_t *pmdp, phys_addr_t pte,
 {
 	pmdval_t pmdval = (pte + PTE_HWTABLE_OFF) | prot;
 	pmdp[0] = __pmd(pmdval);
-#ifndef CONFIG_ARM_LPAE
+#if !defined(CONFIG_ARM_LPAE) && !defined(CONFIG_SVM)
 	pmdp[1] = __pmd(pmdval + 256 * sizeof(pte_t));
 #endif
 	flush_pmd_entry(pmdp);

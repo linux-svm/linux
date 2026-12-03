@@ -139,6 +139,12 @@ extern int arm_elf_read_implies_exec(int);
 extern void elf_set_personality(const struct elf32_hdr *);
 #define SET_PERSONALITY(ex)	elf_set_personality(&(ex))
 
+#ifdef CONFIG_ARM_SVM_TABLE
+struct mm_struct;
+int arm_svm_prepare_exec(struct mm_struct *mm);
+#define arch_svm_prepare_exec arm_svm_prepare_exec
+#endif
+
 #ifdef CONFIG_MMU
 #ifdef CONFIG_VDSO
 #define ARCH_DLINFO						\
@@ -147,7 +153,13 @@ do {								\
 		    (elf_addr_t)current->mm->context.vdso);	\
 } while (0)
 #endif
+/*
+ * No sigpage under SVM: the CPU would fetch it by a VA that is not its PA,
+ * and it would sit in the RAM range that VA == PA text mappings need.
+ */
+#ifndef CONFIG_SVM
 #define ARCH_HAS_SETUP_ADDITIONAL_PAGES 1
+#endif
 struct linux_binprm;
 int arch_setup_additional_pages(struct linux_binprm *, int);
 #endif

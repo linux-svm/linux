@@ -147,6 +147,35 @@ static inline void enter_lazy_tlb(struct mm_struct *mm, struct task_struct *tsk)
 #define enter_lazy_tlb enter_lazy_tlb
 #endif
 
+#ifdef CONFIG_ARM_SVM_TABLE
+#include <asm/svm_table.h>
+#include <asm/svm_fork.h>
+
+/* Refuse retained task state before copy_mm can change either mm. */
+#define arch_fork_pre_mm arm_svm_fork_pre_mm
+
+#define init_new_context init_new_context
+static inline int init_new_context(struct task_struct *task, struct mm_struct *mm)
+{
+	/* A copied mm owns no arena and has no root installed for a new one. */
+	mm->context.svm_table = NULL;
+	atomic_set(&mm->context.svm_translations_ok, 0);
+	mm->svm_pagetable = NULL;
+	mm->svm_runtime_ready = false;
+	return 0;
+}
+
+#define destroy_context destroy_context
+static inline void destroy_context(struct mm_struct *mm)
+{
+	struct arm_svm_table *table = mm->context.svm_table;
+
+	mm->context.svm_table = NULL;
+	mm->svm_pagetable = NULL;
+	arm_svm_table_destroy(table);
+}
+#endif
+
 #include <asm-generic/mmu_context.h>
 
 #endif

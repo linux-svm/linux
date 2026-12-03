@@ -74,6 +74,21 @@ struct vfp_sigframe
 
 #endif /* CONFIG_VFP */
 
+#ifdef CONFIG_ARM_M_FPMVE
+#define MVE_MAGIC		0x4d564501
+
+/* Follows vfp_sigframe. vpr is 0 on a core without MVE. */
+struct mve_sigframe
+{
+	unsigned long		magic;
+	unsigned long		size;
+	unsigned long		vpr;
+} __attribute__((__aligned__(8)));
+
+#define MVE_STORAGE_SIZE	sizeof(struct mve_sigframe)
+
+#endif /* CONFIG_ARM_M_FPMVE */
+
 /*
  * Auxiliary signal frame.  This saves stuff like FP state.
  * The layout of this structure is not part of the user ABI,
@@ -86,6 +101,9 @@ struct aux_sigframe {
 #endif
 #ifdef CONFIG_VFP
 	struct vfp_sigframe	vfp;
+#endif
+#ifdef CONFIG_ARM_M_FPMVE
+	struct mve_sigframe	mve;
 #endif
 	/* Something that isn't a valid magic number for any coprocessor.  */
 	unsigned long		end_magic;

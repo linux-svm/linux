@@ -64,3 +64,27 @@ config ARM_MPU
 
          If your CPU has an MPU then you should choose 'y' here unless you
          know that you do not want to use the MPU.
+
+config ARM_MPU_PMSAV8_ONLY
+	bool "MPU is PMSAv8 only (Armv8-M/Armv8-R)"
+	depends on ARM_MPU
+	default n
+	help
+	  The core has a PMSAv8 MPU and no PMSAv7 MPU. The PMSAv7-driven
+	  XIP alignment requirements (1 MiB start and 128 KiB end) are not
+	  needed, so use PMSAv8's minimum region alignment instead.
+
+	  No Kconfig CPU symbol identifies Armv8-M cores today, so boards
+	  with PMSAv8-only cores must set this option in their defconfig.
+
+	  If unsure, say N.
+
+config ARM_MPU_TRANSPARENT_EXPAND
+	def_bool ARM_MPU && CPU_V7M && SVM_HARDWARE_PROTECTION
+	help
+	  The per-process PMSAv8 MPU (arch/arm/mm/pmsa-v8-user.c,
+	  pmsa-v8-fault.c): each process gets the physical ranges its user
+	  adds, kept as regions, and MemManage faults switch which regions
+	  the MPU holds.  It knows nothing of SVM; its user today is
+	  SVM_HARDWARE_PROTECTION (pmsa-v8-svm.c), which adds what the user
+	  page tables allow.

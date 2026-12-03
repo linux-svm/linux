@@ -22,14 +22,21 @@ GZFLAGS		:=-9
 # Never generate .eh_frame
 KBUILD_CFLAGS	+= $(call cc-option,-fno-dwarf2-cfi-asm)
 
-# Disable FDPIC ABI
+# Disable user-space TLS and SVM frame records before probing -mno-fdpic.
+# A toolchain wrapper may select r9 TLS, which requires FDPIC and would
+# otherwise make the probe fail while leaving FDPIC enabled in the kernel.
+KBUILD_CFLAGS	+= $(call cc-option,-mtp=soft)
+KBUILD_CFLAGS	+= $(call cc-option,-mno-svm-frame-record)
 KBUILD_CFLAGS	+= $(call cc-option,-mno-fdpic)
+KBUILD_CFLAGS	+= $(call cc-option,-mtp=soft)
+KBUILD_CFLAGS	+= $(call cc-option,-mno-svm-frame-record)
 
 # This should work on most of the modern platforms
 KBUILD_DEFCONFIG := multi_v7_defconfig
 
 # defines filename extension depending memory management type.
-ifeq ($(CONFIG_MMU),)
+# No hardware MMU (also CONFIG_SVM): the kernel runs on physical addresses.
+ifeq ($(CONFIG_ARM_HW_MMU),)
 MMUEXT		:= -nommu
 KBUILD_CFLAGS	+= $(call cc-option,-mno-unaligned-access)
 endif

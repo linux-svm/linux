@@ -32,7 +32,9 @@
 #include <asm/system_misc.h>
 #include <asm/mach/time.h>
 #include <asm/tls.h>
+#include <asm/svm-user-walk.h>
 #include <asm/vdso.h>
+#include <asm/svm-fork-arm.h>
 
 #include "signal.h"
 
@@ -223,9 +225,15 @@ void flush_thread(void)
 	flush_ptrace_hw_breakpoint(tsk);
 
 	memset(&tsk->thread.debug, 0, sizeof(struct debug_info));
+#ifndef CONFIG_CPU_V7M
 	memset(&thread->fpstate, 0, sizeof(union fp_state));
+#endif
 
 	flush_tls();
+
+#ifdef CONFIG_SVM
+	memset(&tsk->svm_sigframes, 0, sizeof(tsk->svm_sigframes));
+#endif
 
 	thread_notify(THREAD_NOTIFY_FLUSH, thread);
 }
@@ -257,11 +265,30 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 		childregs->ARM_r0 = 0;
 		if (stack_start)
 			childregs->ARM_sp = stack_start;
+#ifdef CONFIG_SVM
+		if (p->mm && !(clone_flags & CLONE_VM)) {
+			/* The ledger as svm_fork_precheck() pruned it. */
+			p->svm_sigframes = current->svm_sigframes;
+			svm_fork_rebase_child(p, childregs, !stack_start);
+		} else {
+			memset(&p->svm_sigframes, 0, sizeof(p->svm_sigframes));
+		}
+#endif
+#ifdef CONFIG_SVM
+		/* era >= 2: a thread that shares the mm needs a TCB of its own. */
+		if (p->mm && p->mm->svm_abi_era >= 2 &&
+		    (clone_flags & CLONE_VM) && !(clone_flags & CLONE_VFORK) &&
+		    !(clone_flags & CLONE_SETTLS))
+			return -EINVAL;
+#endif
 	} else {
 		memset(childregs, 0, sizeof(struct pt_regs));
 		thread->cpu_context.r4 = (unsigned long)args->fn_arg;
 		thread->cpu_context.r5 = (unsigned long)args->fn;
 		childregs->ARM_cpsr = SVC_MODE;
+#ifdef CONFIG_SVM
+		memset(&p->svm_sigframes, 0, sizeof(p->svm_sigframes));
+#endif
 	}
 	thread->cpu_context.pc = (unsigned long)ret_from_fork;
 	thread->cpu_context.sp = (unsigned long)childregs;
@@ -270,6 +297,20 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 
 	if (clone_flags & CLONE_SETTLS)
 		thread->tp_value[0] = tls;
+#ifdef CONFIG_SVM
+	/* era >= 2: r9 names the thread's TCB. */
+	if (p->mm && p->mm->svm_abi_era >= 2 && (clone_flags & CLONE_SETTLS))
+		childregs->ARM_r9 = tls;
+#ifdef CONFIG_SVM_HARDWARE_PROTECTION
+	if (!args->fn && p->mm && p->mm->svm_abi_era >= 2 &&
+	    !(clone_flags & CLONE_VM)) {
+		int err = arm_svm_user_walk_fork(p);
+
+		if (err)
+			return err;
+	}
+#endif
+#endif
 	thread->tp_value[1] = get_tpuser();
 
 	thread_notify(THREAD_NOTIFY_COPY, thread);

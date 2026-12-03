@@ -6,7 +6,7 @@ config ARM_PTDUMP_CORE
 config ARM_PTDUMP_DEBUGFS
 	bool "Export kernel pagetable layout to userspace via debugfs"
 	depends on DEBUG_KERNEL
-	depends on MMU
+	depends on ARM_HW_MMU
 	select ARM_PTDUMP_CORE
 	select DEBUG_FS
 	help
@@ -19,7 +19,7 @@ config ARM_PTDUMP_DEBUGFS
 
 config ARM_CHECK_WX
 	bool "Warn on W+X mappings at boot"
-	depends on MMU
+	depends on ARM_HW_MMU
 	select ARM_PTDUMP_CORE
 	help
 		Generate a warning if any W+X mappings are found at boot.
@@ -1766,7 +1766,7 @@ config DEBUG_UART_VIRT
 	default 0xff0b0800 if DEBUG_OMAP1UART2
 	default 0xff0b9800 if DEBUG_OMAP1UART3
 	default 0xffd01000 if DEBUG_HIP01_UART
-	default DEBUG_UART_PHYS if !MMU
+	default DEBUG_UART_PHYS if !ARM_HW_MMU
 	depends on DEBUG_LL_UART_8250 || DEBUG_LL_UART_PL01X || \
 		DEBUG_UART_8250 || DEBUG_UART_PL01X || DEBUG_MESON_UARTAO || \
 		DEBUG_QCOM_UARTDM || \

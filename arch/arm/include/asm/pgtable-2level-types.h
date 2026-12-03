@@ -20,7 +20,11 @@ typedef u32 pmdval_t;
  */
 typedef struct { pteval_t pte; } pte_t;
 typedef struct { pmdval_t pmd; } pmd_t;
+#ifdef CONFIG_SVM
+typedef struct { pmdval_t pgd[1]; } pgd_t;	/* one word: see pgtable-2level.h */
+#else
 typedef struct { pmdval_t pgd[2]; } pgd_t;
+#endif
 typedef struct { pteval_t pgprot; } pgprot_t;
 
 #define pte_val(x)      ((x).pte)
@@ -38,7 +42,11 @@ typedef struct { pteval_t pgprot; } pgprot_t;
  */
 typedef pteval_t pte_t;
 typedef pmdval_t pmd_t;
+#ifdef CONFIG_SVM
+typedef pmdval_t pgd_t[1];	/* one word: see pgtable-2level.h */
+#else
 typedef pmdval_t pgd_t[2];
+#endif
 typedef pteval_t pgprot_t;
 
 #define pte_val(x)      (x)

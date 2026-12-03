@@ -41,16 +41,26 @@ csum_partial_copy_nocheck(const void *src, void *dst, int len);
 __wsum
 csum_partial_copy_from_user(const void __user *src, void *dst, int len);
 
-#define _HAVE_ARCH_COPY_AND_CSUM_FROM_USER
 #define _HAVE_ARCH_CSUM_AND_COPY
+/* SVM needs the generic copy_from_user() path to translate user addresses. */
+#ifndef CONFIG_SVM
+#define _HAVE_ARCH_COPY_AND_CSUM_FROM_USER
 static inline
 __wsum csum_and_copy_from_user(const void __user *src, void *dst, int len)
 {
 	if (!access_ok(src, len))
 		return 0;
 
+#ifdef CONFIG_ARM_SVM_TABLE
+	if (copy_from_user(dst, src, len))
+		return 0;
+	return csum_partial(dst, len, 0);
+#else
 	return csum_partial_copy_from_user(src, dst, len);
+#endif
 }
+
+#endif /* !CONFIG_SVM */
 
 /*
  * 	Fold a partial checksum without adding pseudo headers

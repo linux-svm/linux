@@ -27,4 +27,12 @@ void do_rseq_syscall(struct pt_regs *regs);
 int do_work_pending(struct pt_regs *regs, unsigned int thread_flags,
 		    int syscall);
 
+#ifdef CONFIG_ARM_SVM_TABLE
+/* Process context only, without siglock and with IRQs enabled.
+ * -1 means an ordinary mm. Top: 0 keeps SP, >0 selects top, <-1 fails.
+ */
+int arm_svm_on_sig_stack(unsigned long sp);
+int arm_svm_sigaltstack_top(unsigned long sp, unsigned long *top);
+#endif
+
 #endif

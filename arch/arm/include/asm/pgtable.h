@@ -153,7 +153,12 @@ static inline pte_t *pmd_page_vaddr(pmd_t pmd)
 
 #define pte_page(pte)		pfn_to_page(pte_pfn(pte))
 
+#ifdef CONFIG_SVM
+/* set_ptes() tells the MPU of every user PTE store, with the mm. */
+#define pte_clear(mm,addr,ptep)	set_ptes(mm, addr, ptep, __pte(0), 1)
+#else
 #define pte_clear(mm,addr,ptep)	set_pte_ext(ptep, __pte(0), 0)
+#endif
 
 #define pte_isset(pte, val)	((u32)(val) == (val) ? pte_val(pte) & (val) \
 						: !!(pte_val(pte) & (val)))

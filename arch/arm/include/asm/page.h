@@ -97,6 +97,11 @@
 # define MULTI_USER 1
 #endif
 
+/* No hardware MMU: user pages are cleared and copied through their PA. */
+#ifdef CONFIG_SVM
+# define _USER softmmu
+#endif
+
 #if !defined(_USER) && !defined(MULTI_USER)
 #error Unknown user operations model
 #endif
