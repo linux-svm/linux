@@ -11,11 +11,13 @@
 #define pr_fmt(fmt) 	"arch_timer_mmio: " fmt
 
 #include <linux/clockchips.h>
+#include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/io-64-nonatomic-lo-hi.h>
 #include <linux/of_irq.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/sched_clock.h>
 
 #include <clocksource/arm_arch_timer.h>
 
@@ -419,6 +421,112 @@ static const struct of_device_id arch_timer_mmio_of_table[] = {
 	{ .compatible = "arm,armv7-timer-mem", },
 	{}
 };
+
+#ifdef CONFIG_CPU_V7M
+/*
+ * Corstone SSE-300/SSE-310 Timestamp Timers (Cortex-M55/M85).
+ *
+ * Each Timestamp Timer is a single Armv8-M System Counter Timer frame
+ * (CNTBase layout, physical timer only). There is no CNTCTLBase with
+ * CNTTIDR/CNTACR, so the generic probe above cannot be used. The
+ * optional second reg is the System Counter control frame
+ * (CNTControlBase), whose CNTCR.EN starts the counter.
+ *
+ * M-profile has no CP15 timer, so this is the only clockevent: probe it
+ * from time_init() rather than as a platform device, and also provide
+ * sched_clock and the ARM delay timer.
+ */
+#define CNTCR		0x00
+#define CNTCR_EN	BIT(0)
+
+static struct arch_timer sse_timer;
+
+static notrace u64 sse_timer_sched_clock_read(void)
+{
+	return arch_counter_mmio_get_cnt(&sse_timer);
+}
+
+static unsigned long sse_timer_delay_read(void)
+{
+	return arch_counter_mmio_get_cnt(&sse_timer);
+}
+
+static struct delay_timer sse_timer_delay = {
+	.read_current_timer = sse_timer_delay_read,
+};
+
+static int __init arch_timer_sse_of_init(struct device_node *np)
+{
+	struct arch_timer *at = &sse_timer;
+	void __iomem *cntcontrol;
+	int irq, ret;
+
+	if (at->base) {
+		pr_warn("%pOF: SSE timestamp timer already registered, skipping\n", np);
+		return 0;
+	}
+
+	at->base = of_iomap(np, 0);
+	if (!at->base) {
+		pr_err("%pOF: can't map CNTBase\n", np);
+		return -ENXIO;
+	}
+
+	/* Optional System Counter control frame: make sure it counts. */
+	cntcontrol = of_iomap(np, 1);
+	if (cntcontrol) {
+		u32 cntcr = readl_relaxed(cntcontrol + CNTCR);
+
+		if (!(cntcr & CNTCR_EN)) {
+			pr_info("%pOF: enabling system counter\n", np);
+			writel_relaxed(cntcr | CNTCR_EN, cntcontrol + CNTCR);
+		}
+		iounmap(cntcontrol);
+	}
+
+	if (of_property_read_u32(np, "clock-frequency", &at->rate))
+		at->rate = readl_relaxed(at->base + CNTFRQ);
+	if (!at->rate) {
+		pr_err("%pOF: unknown counter frequency\n", np);
+		ret = -EINVAL;
+		goto err_unmap;
+	}
+
+	irq = irq_of_parse_and_map(np, 0);
+	if (!irq) {
+		pr_err("%pOF: missing interrupt\n", np);
+		ret = -EINVAL;
+		goto err_unmap;
+	}
+
+	at->access = PHYS_ACCESS;
+	ret = request_irq(irq, arch_timer_mmio_handler,
+			  IRQF_TIMER | IRQF_NO_AUTOEN, "arch_mem_timer",
+			  &at->evt);
+	if (ret) {
+		pr_err("%pOF: failed to request irq %d\n", np, irq);
+		goto err_unmap;
+	}
+
+	arch_timer_mmio_setup(at, irq);
+
+	sched_clock_register(sse_timer_sched_clock_read, 56, at->rate);
+
+	sse_timer_delay.freq = at->rate;
+	register_current_timer_delay(&sse_timer_delay);
+
+	pr_info("%pOF: timestamp timer running at %lu.%02luMHz (phys)\n", np,
+		(unsigned long)at->rate / 1000000,
+		(unsigned long)(at->rate / 10000) % 100);
+	return 0;
+
+err_unmap:
+	iounmap(at->base);
+	at->base = NULL;
+	return ret;
+}
+TIMER_OF_DECLARE(arm_sse_timer, "arm,sse-310-timer", arch_timer_sse_of_init);
+#endif /* CONFIG_CPU_V7M */
 
 static struct platform_driver arch_timer_mmio_drv = {
 	.driver	= {
