@@ -37,10 +37,39 @@
 
 static struct irq_domain *nvic_irq_domain;
 
+/*
+ * Renesas RA8P1 ICU Event Link System support.
+ * On RA8P1, each NVIC IRQ is routed through the ICU.  IELSR[n] has an
+ * IR (Interrupt Request) flag at bit 16 that must be cleared after
+ * handling; otherwise the ICU re-triggers the NVIC immediately.
+ * This is only enabled when the DT root has "renesas,ek-ra8p1" compatible.
+ */
+#define RA_ICU_IELSR_BASE	0x4000C300
+#define RA_IELSR_IR		(1U << 16)
+static bool nvic_has_icu_ielsr;
+
 static void __irq_entry nvic_handle_irq(struct pt_regs *regs)
 {
 	unsigned long icsr = readl_relaxed(BASEADDR_V7M_SCB + V7M_SCB_ICSR);
 	irq_hw_number_t hwirq = (icsr & V7M_SCB_ICSR_VECTACTIVE) - 16;
+
+	/*
+	 * Clear ICU event link IR flag BEFORE running the handler.
+	 * Clearing after would wipe events that occurred during handler
+	 * execution (e.g. UART RDRF re-asserting after RDR read).
+	 *
+	 * This suits event-type sources (SCI RXI/TXI, GPT overflow).  A
+	 * level-type source (SCI ERI/TEI) is still asserted here, so IR
+	 * latches again and the handler runs once more and finds nothing to
+	 * do; the UM 14.2.17 level sequence (negate, peripheral read, clear
+	 * IR) would avoid that but needs per-source knowledge in the ICU.
+	 */
+	if (nvic_has_icu_ielsr) {
+		volatile u32 *ielsr = (volatile u32 *)(RA_ICU_IELSR_BASE +
+						       hwirq * 4);
+		*ielsr = *ielsr & ~RA_IELSR_IR;
+		(void)*ielsr; /* Read-back: ensure IR clear propagates (RA8P1 UM) */
+	}
 
 	generic_handle_domain_irq(nvic_irq_domain, hwirq);
 }
@@ -130,6 +159,11 @@ static int __init nvic_of_init(struct device_node *node,
 	/* Set priority on all interrupts */
 	for (i = 0; i < irqs; i += 4)
 		writel_relaxed(0, nvic_base + NVIC_IPR + i);
+
+	/* Detect RA8P1 ICU event link system from DT root compatible */
+	nvic_has_icu_ielsr = of_machine_is_compatible("renesas,ek-ra8p1");
+	if (nvic_has_icu_ielsr)
+		pr_info("RA8P1 ICU IELSR support enabled\n");
 
 	set_handle_irq(nvic_handle_irq);
 	return 0;
