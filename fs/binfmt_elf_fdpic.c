@@ -36,6 +36,14 @@
 #include <linux/coredump.h>
 #include <linux/dax.h>
 #include <linux/regset.h>
+#include <linux/overflow.h>
+#include <linux/svm_identity.h>
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
+#include <linux/svm_abi.h>
+#endif
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+#include <linux/svm_stack.h>
+#endif
 
 #include <linux/uaccess.h>
 #include <asm/param.h>
@@ -56,6 +64,58 @@ typedef char *elf_caddr_t;
 
 MODULE_LICENSE("GPL");
 
+#define NT_SVM_ABI		1
+#define SVM_ABI_ERA_CURRENT	2
+#define SVM_ABI_TCB_SIZE_CURRENT 48
+#define SVM_NOTE_MAX_SIZE	4096
+/* The kernel ELF UAPI names DT_TEXTREL, but not these ELF dynamic values. */
+#define SVM_DT_FLAGS		30
+#define SVM_DF_TEXTREL		0x4
+
+struct svm_soft_mmu_note_desc {
+	__u32 abi;
+	__u32 tcb_size;
+	__u32 mt_n;
+	__u32 module_id;
+};
+
+static unsigned int svm_require_abi_era =
+	(IS_ENABLED(CONFIG_SVM) && IS_ENABLED(CONFIG_MMU)) ? SVM_ABI_ERA_CURRENT : 0;
+
+/*
+ * spec_era3-module-table §2.1: the parameter selects the required era, 2 or
+ * 3.  Anything else -- including any value outside an MMU SVM kernel,
+ * whose compiled default 0 admits only legacy images -- is warned about and
+ * the compiled default is kept.
+ */
+static int __init svm_require_abi_era_setup(char *str)
+{
+	unsigned int requested;
+
+	if (!IS_ENABLED(CONFIG_SVM) || !IS_ENABLED(CONFIG_MMU) || !str ||
+	    kstrtouint(str, 0, &requested) ||
+	    (requested != 2 && requested != 3)) {
+		pr_warn("SVM_ABI_ERA: ignoring invalid svm.require_abi_era=%s; using compiled default %u\n",
+			str ?: "<missing>", svm_require_abi_era);
+		return 0;
+	}
+
+	svm_require_abi_era = requested;
+	pr_info("SVM_ABI_ERA: svm.require_abi_era=%u\n", svm_require_abi_era);
+	return 0;
+}
+early_param("svm.require_abi_era", svm_require_abi_era_setup);
+
+static inline unsigned long elf_fdpic_stack_pointer(struct mm_struct *mm,
+						   unsigned long va)
+{
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	return va ? svm_stack_va_to_pa(mm, va) : 0;
+#else
+	return va;
+#endif
+}
+
 static int load_elf_fdpic_binary(struct linux_binprm *);
 static int elf_fdpic_fetch_phdrs(struct elf_fdpic_params *, struct file *);
 static int elf_fdpic_map_file(struct elf_fdpic_params *, struct file *,
@@ -64,6 +124,196 @@ static int elf_fdpic_map_file(struct elf_fdpic_params *, struct file *,
 static int create_elf_fdpic_tables(struct linux_binprm *, struct mm_struct *,
 				   struct elf_fdpic_params *,
 				   struct elf_fdpic_params *);
+
+/* The initial stack has a fixed size: !MMU, and SVM's stack blocks. */
+#if !defined(CONFIG_MMU) || defined(CONFIG_SVM)
+#define ELF_FDPIC_FIXED_STACK
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+/*
+ * The budget of an SVM program's first stack segment below its start-up
+ * tables: libgcc's __stack_split_initialize assumes 4000 bytes below the
+ * SP it sees, plus exception and signal frames.
+ */
+#define SVM_STACK_INITIAL	(2 * PAGE_SIZE)
+#endif
+static int elf_fdpic_stack_size(struct linux_binprm *bprm,
+				struct elf_fdpic_params *exec_params,
+				struct elf_fdpic_params *interp_params,
+				unsigned long stack_size,
+				unsigned long *stack_base,
+				unsigned long *stack_alloc);
+static int elf_fdpic_check_stack(struct linux_binprm *bprm,
+				 unsigned long top, unsigned long floor,
+				 struct elf_fdpic_params *exec_params,
+				 struct elf_fdpic_params *interp_params,
+				 unsigned long stack_base);
+#endif
+
+/* Return 0 for a legacy image, the supported era for a valid note, or errno. */
+static int elf_fdpic_svm_abi_era(struct elf_fdpic_params *params,
+				 struct file *file, const char *name,
+				 unsigned int module_id)
+{
+	struct elf_phdr *phdr = params->phdrs;
+	struct svm_soft_mmu_note_desc found_desc = { };
+	size_t found_size = 0;
+	bool found = false;
+	int i;
+
+	for (i = 0; i < params->hdr.e_phnum; i++, phdr++) {
+		char *buf;
+		size_t off = 0;
+		loff_t pos;
+		int nread;
+
+		if (phdr->p_type != PT_NOTE)
+			continue;
+		/* objcopy --remove-section leaves an empty PT_NOTE container. */
+		if (!phdr->p_filesz)
+			continue;
+		if (phdr->p_filesz > SVM_NOTE_MAX_SIZE)
+			return -ELIBBAD;
+
+		buf = kmalloc(phdr->p_filesz, GFP_KERNEL);
+		if (!buf)
+			return -ENOMEM;
+		pos = phdr->p_offset;
+		nread = kernel_read(file, buf, phdr->p_filesz, &pos);
+		if (nread != phdr->p_filesz) {
+			kfree(buf);
+			return nread < 0 ? nread : -ELIBBAD;
+		}
+
+		while (off < phdr->p_filesz) {
+			struct elf_note *note = (void *)(buf + off);
+			size_t namesz, descsz, data, rem;
+			struct svm_soft_mmu_note_desc desc;
+
+			if (phdr->p_filesz - off < sizeof(*note))
+				goto malformed;
+			data = off + sizeof(*note);
+			rem = phdr->p_filesz - data;
+			if (!note->n_namesz || note->n_namesz > rem ||
+			    note->n_descsz > rem - note->n_namesz)
+				goto malformed;
+			namesz = ALIGN((size_t)note->n_namesz, 4);
+			if (namesz > rem)
+				goto malformed;
+			rem -= namesz;
+			descsz = ALIGN((size_t)note->n_descsz, 4);
+			if (descsz > rem)
+				goto malformed;
+			if (note->n_namesz >= 3 &&
+			    !memcmp(buf + data, "SVM", 3) &&
+			    (note->n_type != NT_SVM_ABI || note->n_namesz != 4 ||
+			     (note->n_descsz != 8 &&
+			      note->n_descsz != sizeof(desc)) ||
+			     memcmp(buf + data, "SVM\0", 4)))
+				goto malformed;
+			if (note->n_type == NT_SVM_ABI && note->n_namesz == 4 &&
+			    (note->n_descsz == 8 ||
+			     note->n_descsz == sizeof(desc)) &&
+			    !memcmp(buf + data, "SVM\0", 4)) {
+				memset(&desc, 0, sizeof(desc));
+				memcpy(&desc, buf + data + namesz,
+				       note->n_descsz);
+				if ((desc.abi == SVM_ABI_ERA_CURRENT &&
+				     note->n_descsz != 8) ||
+				    (desc.abi == 3 && note->n_descsz != sizeof(desc)))
+					goto malformed;
+				if ((desc.abi != SVM_ABI_ERA_CURRENT &&
+				     desc.abi != 3) ||
+				    desc.tcb_size != SVM_ABI_TCB_SIZE_CURRENT ||
+				    (desc.abi == 3 &&
+				     (desc.mt_n != 32 || desc.module_id != module_id))) {
+					kfree(buf);
+					pr_err_ratelimited("svm: era mismatch: %s wants abi %u, kernel provides %u\n",
+							   name, desc.abi, svm_require_abi_era);
+					return -ELIBBAD;
+				}
+				if (found && (found_size != note->n_descsz ||
+				    memcmp(&found_desc, &desc, sizeof(desc))))
+					goto malformed;
+				found_desc = desc;
+				found_size = note->n_descsz;
+				found = true;
+			}
+			off = data + namesz + descsz;
+		}
+		kfree(buf);
+		continue;
+malformed:
+		kfree(buf);
+		pr_err_ratelimited("svm: malformed ABI note: %s\n", name);
+		return -ELIBBAD;
+	}
+
+	return found ? found_desc.abi : 0;
+}
+
+/* Like binfmt_elf's bounded parse_elf_properties(), inspect file data
+ * before committing the new image.  Dynamic tags beyond DT_NULL are ignored.
+ */
+static int elf_fdpic_svm_textrel(struct elf_fdpic_params *params,
+				struct file *file, const char *name)
+{
+	struct elf_phdr *phdr = params->phdrs;
+	int i;
+
+	for (i = 0; i < params->hdr.e_phnum; i++, phdr++) {
+		Elf32_Dyn *dyn;
+		loff_t pos;
+		size_t j, count;
+		int nread, ret = 0;
+		bool ended = false;
+
+		if (phdr->p_type != PT_DYNAMIC)
+			continue;
+		if (!phdr->p_filesz || phdr->p_filesz > SVM_NOTE_MAX_SIZE ||
+		    phdr->p_filesz % sizeof(*dyn)) {
+			pr_err_ratelimited("svm: PT_DYNAMIC refused: %s: %s\n",
+					   "size", name);
+			return -ELIBBAD;
+		}
+		dyn = kmalloc(phdr->p_filesz, GFP_KERNEL);
+		if (!dyn)
+			return -ENOMEM;
+		pos = phdr->p_offset;
+		nread = kernel_read(file, dyn, phdr->p_filesz, &pos);
+		if (nread != phdr->p_filesz) {
+			ret = nread < 0 ? nread : -ELIBBAD;
+			if (ret == -ELIBBAD)
+				pr_err_ratelimited("svm: PT_DYNAMIC refused: %s: %s\n",
+						   "short read", name);
+			goto out;
+		}
+		count = phdr->p_filesz / sizeof(*dyn);
+		for (j = 0; j < count; j++) {
+			if (dyn[j].d_tag == DT_NULL) {
+				ended = true;
+				break;
+			}
+			if (dyn[j].d_tag == DT_TEXTREL ||
+			    (dyn[j].d_tag == SVM_DT_FLAGS &&
+			     (dyn[j].d_un.d_val & SVM_DF_TEXTREL))) {
+				pr_err_ratelimited("svm: TEXTREL image refused: %s\n",
+						   name);
+				ret = -ELIBBAD;
+				goto out;
+			}
+		}
+		if (!ended) {
+			pr_err_ratelimited("svm: PT_DYNAMIC refused: %s: %s\n",
+					   "no DT_NULL", name);
+			ret = -ELIBBAD;
+		}
+out:
+		kfree(dyn);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
 
 #ifndef CONFIG_MMU
 static int elf_fdpic_map_file_constdisp_on_uclinux(struct elf_fdpic_params *,
@@ -175,6 +425,39 @@ static int elf_fdpic_fetch_phdrs(struct elf_fdpic_params *params,
 	return 0;
 }
 
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+/*
+ * The temporary stack exec built the argument strings on is ordinary
+ * pages; a stack is one contiguous block.  Make a block of @size bytes
+ * (as mmap(MAP_STACK_SEGMENT) does), copy the strings to its top through
+ * its kernel address, and drop the temporary stack.  The block keeps its
+ * VA; user space gets the PA of the top as its stack pointer.  *@floor is
+ * set to the block's lowest address.
+ */
+static int elf_fdpic_svm_stack(struct linux_binprm *bprm, unsigned long size,
+			       unsigned long *floor)
+{
+	struct vm_area_struct *tmp = bprm->vma;
+	unsigned long end = tmp->vm_end, len = end - bprm->p, base, top;
+	void *dst;
+
+	base = vm_mmap(NULL, 0, size, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK_SEGMENT, 0);
+	if (IS_ERR_VALUE(base))
+		return base;
+	top = base + size;
+	/* The new mm is this thread's alone: the block list needs no lock. */
+	dst = svm_stack_range_kaddr(current->mm, top - len, len);
+	if (!dst || copy_from_user(dst, (void __user *)bprm->p, len))
+		return -EFAULT;
+	bprm->p += top - end;
+	bprm->exec += top - end;
+	*floor = base;
+	bprm->vma = NULL;
+	return vm_munmap(tmp->vm_start, end - tmp->vm_start);
+}
+#endif
+
 /*****************************************************************************/
 /*
  * load an fdpic binary into various bits of memory
@@ -191,10 +474,17 @@ static int load_elf_fdpic_binary(struct linux_binprm *bprm)
 #ifndef CONFIG_MMU
 	unsigned long stack_prot;
 #endif
+#ifdef ELF_FDPIC_FIXED_STACK
+	unsigned long stack_base, stack_floor;
+#endif
 	struct file *interpreter = NULL; /* to shut gcc up */
 	char *interpreter_name = NULL;
 	int executable_stack;
 	int retval, i;
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
+	struct svm_abi_note_desc exec_svm, interp_svm;
+#endif
+	int exec_era = 0, interp_era = 0;
 	loff_t pos;
 
 	kdebug("____ LOAD %d ____", current->pid);
@@ -320,6 +610,54 @@ static int load_elf_fdpic_binary(struct linux_binprm *bprm)
 			goto error;
 	}
 
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
+	retval = svm_abi_read_file(bprm->file, exec_params.phdrs,
+				   exec_params.hdr.e_phnum, 0, &exec_svm);
+	if (retval)
+		goto error;
+	if (interpreter_name) {
+		retval = svm_abi_read_file(interpreter, interp_params.phdrs,
+					   interp_params.hdr.e_phnum, 1,
+					   &interp_svm);
+		if (retval)
+			goto error;
+		if (exec_svm.abi != interp_svm.abi ||
+		    exec_svm.tcb_size != interp_svm.tcb_size) {
+			retval = -ELIBBAD;
+			goto error;
+		}
+	}
+#endif
+
+#if !defined(CONFIG_SVM) || defined(CONFIG_MMU)
+	exec_era = elf_fdpic_svm_abi_era(&exec_params, bprm->file,
+					  bprm->filename, 0);
+	if (exec_era < 0) {
+		retval = exec_era;
+		goto error;
+	}
+	if (interpreter_name) {
+		interp_era = elf_fdpic_svm_abi_era(&interp_params, interpreter,
+						      interpreter_name, 1);
+		if (interp_era < 0) {
+			retval = interp_era;
+			goto error;
+		}
+		if (exec_era != interp_era) {
+			pr_err_ratelimited("svm: era mismatch: executable %s has abi %d, interpreter %s has abi %d\n",
+					   bprm->filename, exec_era, interpreter_name, interp_era);
+			retval = -ELIBBAD;
+			goto error;
+		}
+	}
+	if (svm_require_abi_era && exec_era != svm_require_abi_era) {
+		pr_err_ratelimited("svm: era mismatch: %s wants abi %u, kernel provides %u\n",
+				   bprm->filename, exec_era, svm_require_abi_era);
+		retval = -ELIBBAD;
+		goto error;
+	}
+
+#endif
 	stack_size = exec_params.stack_size;
 	if (exec_params.flags & ELF_FDPIC_FLAG_EXEC_STACK)
 		executable_stack = EXSTACK_ENABLE_X;
@@ -342,13 +680,82 @@ static int load_elf_fdpic_binary(struct linux_binprm *bprm)
 	if (stack_size == 0)
 		stack_size = 131072UL; /* same as exec.c's default commit */
 
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	/* Only VA == PA memory is executed, and a stack block is not that. */
+	if (executable_stack == EXSTACK_ENABLE_X)
+		goto error;
+	/* Uninstrumented startup and non-split binaries need their ELF budget. */
+	if (exec_era)
+		stack_size = max(stack_size, SVM_STACK_INITIAL);
+#endif
+
+#ifdef ELF_FDPIC_FIXED_STACK
+	/*
+	 * The argument block is copied onto the stack allocated below, so
+	 * size it as the program's own stack budget plus that block, as
+	 * binfmt_flat does.  This must happen before the point of no return:
+	 * only an arithmetic overflow fails, with -E2BIG.
+	 */
+	retval = elf_fdpic_stack_size(bprm, &exec_params,
+				      interpreter_name ? &interp_params : NULL,
+				      stack_size, &stack_base, &stack_size);
+	if (retval < 0)
+		goto error;
+#endif
+
 	if (is_constdisp(&interp_params.hdr))
 		interp_params.flags |= ELF_FDPIC_FLAG_CONSTDISP;
+
+	/*
+	 * SVM maps read-only segments shared at VA == PA and the others
+	 * elsewhere: the segments must be independent and text must not be
+	 * relocated.
+	 */
+	if ((IS_ENABLED(CONFIG_SVM) && IS_ENABLED(CONFIG_MMU)) || exec_era == 3) {
+		if (exec_params.flags & ELF_FDPIC_FLAG_CONSTDISP) {
+			pr_err_ratelimited("svm: constdisp image refused: %s\n",
+					   bprm->filename);
+			retval = -ELIBBAD;
+			goto error;
+		}
+		if (interpreter_name &&
+		    (interp_params.flags & ELF_FDPIC_FLAG_CONSTDISP)) {
+			pr_err_ratelimited("svm: constdisp image refused: %s\n",
+					   interpreter_name);
+			retval = -ELIBBAD;
+			goto error;
+		}
+		retval = elf_fdpic_svm_textrel(&exec_params, bprm->file,
+						bprm->filename);
+		if (retval)
+			goto error;
+		if (interpreter_name) {
+			retval = elf_fdpic_svm_textrel(&interp_params, interpreter,
+							interpreter_name);
+			if (retval)
+				goto error;
+		}
+	}
 
 	/* flush all traces of the currently running executable */
 	retval = begin_new_exec(bprm);
 	if (retval)
 		goto error;
+
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
+	current->mm->svm_abi_era = exec_svm.abi;
+	current->mm->svm_tcb_size = exec_svm.tcb_size;
+	current->mm->svm_runtime_ready = false;
+	if (exec_svm.abi) {
+		retval = arch_svm_prepare_exec(current->mm);
+		if (retval)
+			goto error;
+	}
+#endif
+
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	current->mm->svm_abi_era = exec_era;
+#endif
 
 	/* there's now no turning back... the old userspace image is dead,
 	 * defunct, deceased, etc.
@@ -377,8 +784,12 @@ static int load_elf_fdpic_binary(struct linux_binprm *bprm)
 				  &current->mm->start_stack,
 				  &current->mm->start_brk);
 
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	retval = elf_fdpic_svm_stack(bprm, stack_size, &stack_floor);
+#else
 	retval = setup_arg_pages(bprm, current->mm->start_stack,
 				 executable_stack);
+#endif
 	if (retval < 0)
 		goto error;
 #ifdef ARCH_HAS_SETUP_ADDITIONAL_PAGES
@@ -415,11 +826,11 @@ static int load_elf_fdpic_binary(struct linux_binprm *bprm)
 		PAGE_ALIGN(current->mm->start_brk);
 
 #else
-	/* create a stack area and zero-size brk area */
-	stack_size = (stack_size + PAGE_SIZE - 1) & PAGE_MASK;
-	if (stack_size < PAGE_SIZE * 2)
-		stack_size = PAGE_SIZE * 2;
-
+	/*
+	 * create a stack area and zero-size brk area; stack_size was rounded
+	 * and checked by elf_fdpic_stack_size() before the point of no
+	 * return
+	 */
 	stack_prot = PROT_READ | PROT_WRITE;
 	if (executable_stack == EXSTACK_ENABLE_X ||
 	    (executable_stack == EXSTACK_DEFAULT && VM_STACK_FLAGS & VM_EXEC))
@@ -439,6 +850,16 @@ static int load_elf_fdpic_binary(struct linux_binprm *bprm)
 	current->mm->brk = current->mm->start_brk;
 	current->mm->context.end_brk = current->mm->start_brk;
 	current->mm->start_stack = current->mm->start_brk + stack_size;
+	stack_floor = current->mm->start_brk;
+#endif
+
+#ifdef ELF_FDPIC_FIXED_STACK
+	/* prove the whole table fits before the first write to the stack */
+	retval = elf_fdpic_check_stack(bprm, stack_floor + stack_size,
+				       stack_floor, &exec_params,
+				       &interp_params, stack_base);
+	if (retval < 0)
+		goto error;
 #endif
 
 	retval = create_elf_fdpic_tables(bprm, current->mm, &exec_params,
@@ -462,14 +883,28 @@ static int load_elf_fdpic_binary(struct linux_binprm *bprm)
 	 * the regs structure is required.
 	 */
 	dynaddr = interp_params.dynamic_addr ?: exec_params.dynamic_addr;
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	/* The loader dereferences the stack-resident maps before setup of TLS. */
+	ELF_FDPIC_PLAT_INIT(regs,
+			    svm_stack_va_to_pa(current->mm, exec_params.map_addr),
+			    svm_stack_va_to_pa(current->mm, interp_params.map_addr),
+			    dynaddr);
+#else
 	ELF_FDPIC_PLAT_INIT(regs, exec_params.map_addr, interp_params.map_addr,
 			    dynaddr);
+#endif
 #endif
 
 	finalize_exec(bprm);
 	/* everything is now ready... get the userspace context ready to roll */
 	entryaddr = interp_params.entry_addr ?: exec_params.entry_addr;
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	/* The initial stack pointer is a physical address. */
+	start_thread(regs, entryaddr,
+		     svm_stack_va_to_pa(current->mm, current->mm->start_stack));
+#else
 	start_thread(regs, entryaddr, current->mm->start_stack);
+#endif
 
 	retval = 0;
 
@@ -501,6 +936,27 @@ error:
  * present useful information to the program by shovelling it onto the new
  * process's stack
  */
+#define DLINFO_ITEMS 15
+
+static unsigned long elf_fdpic_auxv_nitems(struct linux_binprm *bprm)
+{
+	const char *k_platform = ELF_PLATFORM;
+	const char *k_base_platform = ELF_BASE_PLATFORM;
+	unsigned long n = 1 + DLINFO_ITEMS + (k_platform ? 1 : 0) +
+		(k_base_platform ? 1 : 0) + AT_VECTOR_SIZE_ARCH +
+		(bprm->have_execfd ? 1 : 0);
+#ifdef ELF_HWCAP2
+	n++;
+#endif
+#ifdef ELF_HWCAP3
+	n++;
+#endif
+#ifdef ELF_HWCAP4
+	n++;
+#endif
+	return n;
+}
+
 static int create_elf_fdpic_tables(struct linux_binprm *bprm,
 				   struct mm_struct *mm,
 				   struct elf_fdpic_params *exec_params,
@@ -592,22 +1048,7 @@ static int create_elf_fdpic_tables(struct linux_binprm *bprm,
 	}
 
 	/* force 16 byte _final_ alignment here for generality */
-#define DLINFO_ITEMS 15
-
-	nitems = 1 + DLINFO_ITEMS + (k_platform ? 1 : 0) +
-		(k_base_platform ? 1 : 0) + AT_VECTOR_SIZE_ARCH;
-
-	if (bprm->have_execfd)
-		nitems++;
-#ifdef ELF_HWCAP2
-	nitems++;
-#endif
-#ifdef ELF_HWCAP3
-	nitems++;
-#endif
-#ifdef ELF_HWCAP4
-	nitems++;
-#endif
+	nitems = elf_fdpic_auxv_nitems(bprm);
 
 	csp = sp;
 	sp -= nitems * 2 * sizeof(unsigned long);
@@ -659,13 +1100,13 @@ static int create_elf_fdpic_tables(struct linux_binprm *bprm,
 	NEW_AUX_ENT(AT_GID,	(elf_addr_t) from_kgid_munged(cred->user_ns, cred->gid));
 	NEW_AUX_ENT(AT_EGID,	(elf_addr_t) from_kgid_munged(cred->user_ns, cred->egid));
 	NEW_AUX_ENT(AT_SECURE,	bprm->secureexec);
-	NEW_AUX_ENT(AT_EXECFN,	bprm->exec);
+	NEW_AUX_ENT(AT_EXECFN, elf_fdpic_stack_pointer(mm, bprm->exec));
 	if (k_platform)
 		NEW_AUX_ENT(AT_PLATFORM,
-			    (elf_addr_t)(unsigned long)u_platform);
+			    elf_fdpic_stack_pointer(mm, (unsigned long)u_platform));
 	if (k_base_platform)
 		NEW_AUX_ENT(AT_BASE_PLATFORM,
-			    (elf_addr_t)(unsigned long)u_base_platform);
+			    elf_fdpic_stack_pointer(mm, (unsigned long)u_base_platform));
 	if (bprm->have_execfd)
 		NEW_AUX_ENT(AT_EXECFD, bprm->execfd);
 #undef NEW_AUX_ENT
@@ -707,7 +1148,7 @@ static int create_elf_fdpic_tables(struct linux_binprm *bprm,
 
 	p = (char __user *) current->mm->arg_start;
 	for (loop = bprm->argc; loop > 0; loop--) {
-		if (put_user((elf_caddr_t) p, argv++))
+		if (put_user((elf_caddr_t)elf_fdpic_stack_pointer(mm, (unsigned long)p), argv++))
 			return -EFAULT;
 		len = strnlen_user(p, MAX_ARG_STRLEN);
 		if (!len || len > MAX_ARG_STRLEN)
@@ -721,7 +1162,7 @@ static int create_elf_fdpic_tables(struct linux_binprm *bprm,
 	/* fill in the envv[] array */
 	current->mm->env_start = (unsigned long) p;
 	for (loop = bprm->envc; loop > 0; loop--) {
-		if (put_user((elf_caddr_t)(unsigned long) p, envp++))
+		if (put_user((elf_caddr_t)elf_fdpic_stack_pointer(mm, (unsigned long)p), envp++))
 			return -EFAULT;
 		len = strnlen_user(p, MAX_ARG_STRLEN);
 		if (!len || len > MAX_ARG_STRLEN)
@@ -735,6 +1176,175 @@ static int create_elf_fdpic_tables(struct linux_binprm *bprm,
 	mm->start_stack = (unsigned long) sp;
 	return 0;
 }
+
+#ifdef ELF_FDPIC_FIXED_STACK
+/*
+ * A fixed-size initial stack holds the argument block that
+ * create_elf_fdpic_tables() builds.  The helpers below mirror its layout;
+ * keep them in step with it.
+ */
+
+/* bytes of the argument and environment strings and the filename */
+static unsigned long elf_fdpic_arg_bytes(struct linux_binprm *bprm)
+{
+#ifdef CONFIG_MMU
+	return bprm->vma->vm_end - bprm->p;
+#else
+	return MAX_ARG_PAGES * PAGE_SIZE - bprm->p;
+#endif
+}
+
+/* bytes of the argv/envp pointer arrays, their terminators and argc */
+static int elf_fdpic_ptr_bytes(struct linux_binprm *bprm, unsigned long *bytes)
+{
+	unsigned long n;
+
+	if (check_add_overflow((unsigned long)bprm->argc,
+			       (unsigned long)bprm->envc, &n) ||
+	    check_add_overflow(n, 2UL, &n) ||
+	    check_mul_overflow(n, (unsigned long)sizeof(elf_caddr_t), &n) ||
+	    check_add_overflow(n, (unsigned long)sizeof(unsigned long), &n))
+		return -E2BIG;
+	*bytes = n;
+	return 0;
+}
+
+static unsigned long elf_fdpic_loadmap_bytes(unsigned long nsegs)
+{
+	return sizeof(struct elf32_fdpic_loadmap) +
+		sizeof(struct elf32_fdpic_loadseg) * nsegs;
+}
+
+static unsigned long elf_fdpic_count_loads(struct elf_fdpic_params *params)
+{
+	unsigned long n = 0;
+	int i;
+
+	for (i = 0; i < params->hdr.e_phnum; i++)
+		if (params->phdrs[i].p_type == PT_LOAD)
+			n++;
+	return n;
+}
+
+/*
+ * Size the stack before the point of no return: the program's stack
+ * budget (PT_GNU_STACK or the default, page-rounded, at least two pages)
+ * PLUS an upper bound on what create_elf_fdpic_tables() puts on top of it
+ * (cf. load_flat_binary()).  The bound is exact for every term except the
+ * alignment, for which the worst case of each of the (up to) five
+ * alignment steps is reserved.  Only arithmetic overflow fails.
+ */
+static int elf_fdpic_stack_size(struct linux_binprm *bprm,
+				struct elf_fdpic_params *exec_params,
+				struct elf_fdpic_params *interp_params,
+				unsigned long stack_size,
+				unsigned long *stack_base,
+				unsigned long *stack_alloc)
+{
+	const char *k_platform = ELF_PLATFORM;
+	const char *k_base_platform = ELF_BASE_PLATFORM;
+	unsigned long base, need, n;
+
+	if (check_add_overflow(stack_size, PAGE_SIZE - 1, &base))
+		return -E2BIG;
+	base &= PAGE_MASK;
+	if (base < PAGE_SIZE * 2)
+		base = PAGE_SIZE * 2;
+
+	/* the strings, the filename and the initial pointer reservation */
+	need = elf_fdpic_arg_bytes(bprm);
+	/* worst-case alignment: 16 after the strings, 8 after the platform
+	 * strings, 8 after each load map, 16 for the final SP */
+	n = 15 + 7 + 7 + (interp_params ? 7 : 0) + 15;
+	if (k_platform)
+		n += strlen(k_platform) + 1;
+	if (k_base_platform)
+		n += strlen(k_base_platform) + 1;
+	n += elf_fdpic_loadmap_bytes(elf_fdpic_count_loads(exec_params));
+	if (interp_params)
+		n += elf_fdpic_loadmap_bytes(elf_fdpic_count_loads(interp_params));
+	n += elf_fdpic_auxv_nitems(bprm) * 2 * sizeof(unsigned long);
+	if (check_add_overflow(need, n, &need))
+		return -E2BIG;
+	if (elf_fdpic_ptr_bytes(bprm, &n) ||
+	    check_add_overflow(need, n, &need))
+		return -E2BIG;
+
+	if (check_add_overflow(base, need, &n) ||
+	    check_add_overflow(n, PAGE_SIZE - 1, &n))
+		return -E2BIG;
+	*stack_base = base;
+	*stack_alloc = n & PAGE_MASK;
+	return 0;
+}
+
+/* move *sp down by n without going below floor */
+static bool elf_fdpic_stack_down(unsigned long *sp, unsigned long floor,
+				 unsigned long n)
+{
+	if (WARN_ON_ONCE(*sp < floor || *sp - floor < n))
+		return false;
+	*sp -= n;
+	return true;
+}
+
+/*
+ * Write-free dry run of the descending layout create_elf_fdpic_tables()
+ * builds down from @top, using the mapped load maps and the actual
+ * platform strings.  It must leave at least the program's stack budget
+ * below the final initial SP.  This runs after the point of no return, so
+ * a failure here is fatal to the task, but no user memory has been
+ * written.
+ */
+static int elf_fdpic_check_stack(struct linux_binprm *bprm,
+				 unsigned long top, unsigned long floor,
+				 struct elf_fdpic_params *exec_params,
+				 struct elf_fdpic_params *interp_params,
+				 unsigned long stack_base)
+{
+	const char *k_platform = ELF_PLATFORM;
+	const char *k_base_platform = ELF_BASE_PLATFORM;
+	unsigned long sp = top, n;
+
+	/* the strings (moved there already on SVM), then the 16-byte alignment */
+#ifdef CONFIG_MMU
+	n = top - bprm->p;
+#else
+	n = elf_fdpic_arg_bytes(bprm);
+#endif
+	if (!elf_fdpic_stack_down(&sp, floor, n) ||
+	    !elf_fdpic_stack_down(&sp, floor, sp & 15))
+		return -EFAULT;
+	if (k_platform &&
+	    !elf_fdpic_stack_down(&sp, floor, strlen(k_platform) + 1))
+		return -EFAULT;
+	if (k_base_platform &&
+	    !elf_fdpic_stack_down(&sp, floor, strlen(k_base_platform) + 1))
+		return -EFAULT;
+	if (!elf_fdpic_stack_down(&sp, floor, sp & 7))
+		return -EFAULT;
+	n = elf_fdpic_loadmap_bytes(exec_params->loadmap->nsegs);
+	if (!elf_fdpic_stack_down(&sp, floor, n) ||
+	    !elf_fdpic_stack_down(&sp, floor, sp & 7))
+		return -EFAULT;
+	if (interp_params->loadmap) {
+		n = elf_fdpic_loadmap_bytes(interp_params->loadmap->nsegs);
+		if (!elf_fdpic_stack_down(&sp, floor, n) ||
+		    !elf_fdpic_stack_down(&sp, floor, sp & 7))
+			return -EFAULT;
+	}
+	n = elf_fdpic_auxv_nitems(bprm) * 2 * sizeof(unsigned long);
+	if (!elf_fdpic_stack_down(&sp, floor, n))
+		return -EFAULT;
+	if (WARN_ON_ONCE(elf_fdpic_ptr_bytes(bprm, &n)) ||
+	    !elf_fdpic_stack_down(&sp, floor, n) ||
+	    !elf_fdpic_stack_down(&sp, floor, sp & 15))
+		return -EFAULT;
+	if (WARN_ON_ONCE(sp - floor < stack_base))
+		return -EFAULT;
+	return 0;
+}
+#endif /* ELF_FDPIC_FIXED_STACK */
 
 /*****************************************************************************/
 /*
@@ -1037,6 +1647,7 @@ static int elf_fdpic_map_file_by_direct_mmap(struct elf_fdpic_params *params,
 	for (loop = 0; loop < params->hdr.e_phnum; loop++, phdr++) {
 		unsigned long maddr, disp, excess;
 		int prot = 0, flags;
+		bool k1;
 
 		if (phdr->p_type != PT_LOAD)
 			continue;
@@ -1051,13 +1662,20 @@ static int elf_fdpic_map_file_by_direct_mmap(struct elf_fdpic_params *params,
 		if (phdr->p_flags & PF_R) prot |= PROT_READ;
 		if (phdr->p_flags & PF_W) prot |= PROT_WRITE;
 		if (phdr->p_flags & PF_X) prot |= PROT_EXEC;
+		/* SVM: read-only segments are used by PA, so live at VA == PA */
+		k1 = IS_ENABLED(CONFIG_SVM) && IS_ENABLED(CONFIG_MMU) &&
+		     !(prot & PROT_WRITE);
 
 		flags = MAP_PRIVATE;
 		maddr = 0;
 
 		switch (params->flags & ELF_FDPIC_FLAG_ARRANGEMENT) {
 		case ELF_FDPIC_FLAG_INDEPENDENT:
-			/* PT_LOADs are independently locatable */
+			/* PT_LOADs are independently locatable. */
+			if (IS_ENABLED(CONFIG_SVM) && IS_ENABLED(CONFIG_MMU) &&
+			    mm && !mm->start_data && (prot & PROT_WRITE))
+				/* Keep the initial brk below the mmap allocation area. */
+				maddr = load_addr;
 			break;
 
 		case ELF_FDPIC_FLAG_HONOURVADDR:
@@ -1093,8 +1711,35 @@ static int elf_fdpic_map_file_by_direct_mmap(struct elf_fdpic_params *params,
 
 		/* create the mapping */
 		disp = phdr->p_vaddr & ~PAGE_MASK;
-		maddr = vm_mmap(file, maddr, phdr->p_memsz + disp, prot, flags,
-				phdr->p_offset - disp);
+		if (k1)
+			maddr = svm_identity_map(file, phdr->p_offset - disp,
+						 phdr->p_filesz + disp,
+						 phdr->p_memsz + disp,
+						 prot & PROT_EXEC);
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+		else if (prot & PROT_EXEC)
+			maddr = -ELIBBAD;	/* W^X */
+		else {
+			/* FDPIC code uses direct offsets from the GOT across pages. */
+			unsigned long len = phdr->p_memsz + disp;
+			loff_t pos = phdr->p_offset;
+			void *dst;
+
+			maddr = vm_mmap(NULL, maddr, len, prot,
+					flags | MAP_ANONYMOUS | MAP_SVM_AFFINE, 0);
+			if (IS_ERR_VALUE(maddr))
+				return maddr;
+			dst = svm_stack_range_kaddr(current->mm, maddr, len);
+			if (!dst || kernel_read(file, dst + disp, phdr->p_filesz,
+						&pos) != phdr->p_filesz)
+				return -ELIBBAD;
+			k1 = true;	/* The remaining bytes are already zeroed. */
+		}
+#else
+		else
+			maddr = vm_mmap(file, maddr, phdr->p_memsz + disp,
+					prot, flags, phdr->p_offset - disp);
+#endif
 
 		kdebug("mmap[%d] <file> sz=%llx pr=%x fl=%x of=%llx --> %08lx",
 		       loop, (unsigned long long) phdr->p_memsz + disp,
@@ -1135,7 +1780,8 @@ static int elf_fdpic_map_file_by_direct_mmap(struct elf_fdpic_params *params,
 #ifdef CONFIG_MMU
 		unsigned long excess1
 			= PAGE_SIZE - ((maddr + phdr->p_filesz) & ~PAGE_MASK);
-		if (excess > excess1) {
+		/* a K1 copy is zeroed to its end */
+		if (!k1 && excess > excess1) {
 			unsigned long xaddr = maddr + phdr->p_filesz + excess1;
 			unsigned long xmaddr;
 
@@ -1176,7 +1822,8 @@ static int elf_fdpic_map_file_by_direct_mmap(struct elf_fdpic_params *params,
 					mm->start_code = maddr;
 					mm->end_code = maddr + phdr->p_memsz;
 				}
-			} else if (!mm->start_data) {
+			} else if (!mm->start_data && (!k1 || (prot & PROT_WRITE))) {
+				/* brk follows data, never a VA == PA rodata copy */
 				mm->start_data = maddr;
 				mm->end_data = maddr + phdr->p_memsz;
 			}

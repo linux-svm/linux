@@ -681,8 +681,38 @@ static bool test_vma_flags_count(void)
 	return true;
 }
 
+static bool test_mprotect_growth_ranges(void)
+{
+	struct vm_area_struct vma = {
+		.vm_start = 0x2000,
+		.vm_end = 0x6000,
+	};
+	unsigned long start = 0x4000, end = 0x5000;
+
+	vm_flags_init(&vma, VM_GROWSDOWN | VM_READ | VM_WRITE);
+	ASSERT_EQ(vma_mprotect_adjust_range(&vma, &start, &end, true, false), 0);
+	ASSERT_EQ(start, 0x2000);
+	ASSERT_EQ(end, 0x5000);
+	start = 0x4000;
+	ASSERT_EQ(vma_mprotect_adjust_range(&vma, &start, &end, false, false), 0);
+	ASSERT_EQ(start, 0x4000);
+	ASSERT_EQ(end, 0x5000);
+	vm_flags_init(&vma, VM_READ | VM_WRITE);
+	ASSERT_EQ(vma_mprotect_adjust_range(&vma, &start, &end, true, false), -EINVAL);
+	ASSERT_EQ(start, 0x4000);
+	ASSERT_EQ(end, 0x5000);
+	start = 0;
+	end = 0x1000;
+	ASSERT_EQ(vma_mprotect_adjust_range(&vma, &start, &end, true, false), -ENOMEM);
+	ASSERT_EQ(vma_mprotect_adjust_range(&vma, &start, &end, false, false), -ENOMEM);
+	ASSERT_EQ(start, 0);
+	ASSERT_EQ(end, 0x1000);
+	return true;
+}
+
 static void run_vma_tests(int *num_tests, int *num_fail)
 {
+	TEST(mprotect_growth_ranges);
 	TEST(copy_vma);
 	TEST(vma_flags_unchanged);
 	TEST(vma_flags_cleared);

@@ -406,9 +406,11 @@ unsigned long io_uring_get_unmapped_area(struct file *filp, unsigned long addr,
  */
 static void io_uring_nommu_vm_close(struct vm_area_struct *vma)
 {
-	unsigned long index;
+	unsigned long index = nommu_vma_backing(vma, vma->vm_start);
+	unsigned long end = index + vma->vm_end - vma->vm_start;
 
-	for (index = vma->vm_start; index < vma->vm_end; index += PAGE_SIZE)
+	/* SVM VMAs expose user aliases; the page references pin the backing. */
+	for (; index < end; index += PAGE_SIZE)
 		put_page(virt_to_page((void *) index));
 }
 

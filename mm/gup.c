@@ -21,6 +21,8 @@
 #include <linux/folio_batch.h>
 #include <linux/sched/mm.h>
 #include <linux/shmem_fs.h>
+#include <linux/svm_mmap.h>
+#include <linux/svm_share.h>
 
 #include <asm/mmu_context.h>
 #include <asm/tlbflush.h>
@@ -1984,6 +1986,41 @@ int __mm_populate(unsigned long start, unsigned long len, int ignore_errors)
 	return ret;	/* 0 or negative error code */
 }
 #else /* CONFIG_MMU */
+static int nommu_svm_grab_native_alias(struct mm_struct *mm, unsigned long addr,
+				       unsigned int flags, struct page **page)
+{
+	struct vm_area_struct *vma;
+	unsigned long va;
+	int ret = -EFAULT;
+
+	if (!svm_mmap_enabled(mm) || svm_user_address(mm, addr) ||
+	    !(flags & FOLL_GET) || (flags & (FOLL_WRITE | FOLL_FORCE)))
+		return -EFAULT;
+
+	if (flags & FOLL_NOWAIT) {
+		if (!down_read_trylock(&nommu_region_sem))
+			return -EAGAIN;
+	} else {
+		down_read(&nommu_region_sem);
+	}
+
+	/* Only current, readable FDPIC aliases are admitted as pages. */
+	if (svm_resolve_current_backing_span(mm, addr, PAGE_SIZE, &va))
+		goto out;
+	vma = vma_lookup(mm, va);
+	if (!vma || !(vma->vm_flags & VM_SVM_NATIVE_ALIAS) ||
+	    !(vma->vm_flags & VM_READ) || !virt_addr_valid((void *)addr))
+		goto out;
+
+	*page = virt_to_page((void *)addr);
+	ret = try_grab_folio(page_folio(*page), 1, flags);
+	if (ret)
+		*page = NULL;
+out:
+	up_read(&nommu_region_sem);
+	return ret;
+}
+
 static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 		unsigned long nr_pages, struct page **pages,
 		int *locked, unsigned int foll_flags)
@@ -1992,7 +2029,8 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 	bool must_unlock = false;
 	vm_flags_t vm_flags;
 	int ret, err = -EFAULT;
-	long i;
+	unsigned long span;
+	long i = 0;
 
 	if (!nr_pages)
 		return 0;
@@ -2008,6 +2046,17 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 		*locked = 1;
 	}
 
+	if (check_mul_overflow(nr_pages, PAGE_SIZE, &span)) {
+		err = -EOVERFLOW;
+		goto out;
+	}
+	span -= offset_in_page(start);
+	ret = svm_normalize_source(mm, start, span, &start);
+	if (ret) {
+		err = ret;
+		goto out;
+	}
+
 	/* See the MMU variant: support the traditional behavior. */
 	if (pages && !(foll_flags & FOLL_PIN))
 		foll_flags |= FOLL_GET;
@@ -2021,20 +2070,58 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 			(VM_MAYREAD | VM_MAYWRITE) : (VM_READ | VM_WRITE);
 
 	for (i = 0; i < nr_pages; i++) {
-		vma = find_vma(mm, start);
-		if (!vma)
-			break;
+		bool svm;
+
+		vma = vma_lookup(mm, start);
+		if (!vma) {
+			if (!pages)
+				break;
+			ret = nommu_svm_grab_native_alias(mm, start, foll_flags, &pages[i]);
+			if (ret) {
+				err = ret;
+				break;
+			}
+			start += PAGE_SIZE;
+			continue;
+		}
 
 		/* protect what we can, including chardevs */
 		if ((vma->vm_flags & (VM_IO | VM_PFNMAP)) ||
 		    !(vm_flags & vma->vm_flags))
 			break;
+		svm = svm_mmap_enabled(mm) && svm_user_address(mm, start);
+		if (foll_flags & FOLL_WRITE) {
+			/* Forced writes may break private COW, not shared protections. */
+			if (svm && !(vma->vm_flags & VM_WRITE) &&
+			    ((vma->vm_flags & VM_SHARED) || svm_share_write(vma)))
+				break;
+			ret = nommu_svm_prepare_write(vma, foll_flags & FOLL_NOWAIT);
+			if (ret) {
+				err = ret;
+				break;
+			}
+		}
 
 		if (pages) {
-			pages[i] = virt_to_page((void *)start);
-			if (!pages[i])
+			if (svm) {
+				if (foll_flags & FOLL_NOWAIT) {
+					if (!down_read_trylock(&nommu_region_sem)) {
+						err = -EAGAIN;
+						break;
+					}
+				} else {
+					down_read(&nommu_region_sem);
+				}
+			}
+			pages[i] = virt_to_page((void *)nommu_vma_backing(vma, start));
+			if (!pages[i]) {
+				if (svm)
+					up_read(&nommu_region_sem);
 				break;
+			}
 			ret = try_grab_folio(page_folio(pages[i]), 1, foll_flags);
+			if (svm)
+				up_read(&nommu_region_sem);
 			if (unlikely(ret)) {
 				pages[i] = NULL;
 				err = ret;
@@ -2045,6 +2132,7 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 		start = (start + PAGE_SIZE) & PAGE_MASK;
 	}
 
+out:
 	if (must_unlock && *locked) {
 		mmap_read_unlock(mm);
 		*locked = 0;
@@ -3416,6 +3504,21 @@ long pin_user_pages(unsigned long start, unsigned long nr_pages,
 				     pages, &locked, gup_flags);
 }
 EXPORT_SYMBOL(pin_user_pages);
+
+long pin_user_pages_mm(struct mm_struct *mm, unsigned long start,
+		       unsigned long nr_pages, unsigned int gup_flags,
+		       struct page **pages)
+{
+	int locked = 1;
+
+	if (WARN_ON_ONCE(gup_flags & FOLL_GET) || WARN_ON_ONCE(!pages))
+		return -EINVAL;
+	if (!is_valid_gup_args(pages, NULL, &gup_flags, FOLL_PIN))
+		return -EINVAL;
+	return __gup_longterm_locked(mm, start, nr_pages, pages, &locked,
+				     gup_flags);
+}
+EXPORT_SYMBOL(pin_user_pages_mm);
 
 /*
  * pin_user_pages_unlocked() is the FOLL_PIN variant of

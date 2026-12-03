@@ -2,10 +2,83 @@
 
 menu "Memory Management options"
 
+config SVM_ABI_KUNIT_TEST
+	bool "Test SVM ELF ABI note parsing"
+	depends on SVM && !MMU && KUNIT
+	default n
+	help
+	  Validate the era 2 and era 3 SVM ELF note formats, including
+	  their TCB and module identifiers. Invalid and truncated notes
+	  must fail before a new executable image is committed.
+	  Enable this with KUnit on a NOMMU SVM build.
+
+#
+# An architecture selects this when it can run user space whose page tables
+# no hardware walks: it provides the page-table entry format that compiled
+# user code reads, a trap or system-call entry for svm_user_fault(), and a
+# kernel that runs without page tables of its own.
+#
+config ARCH_SUPPORTS_SVM
+	bool
+
+config SVM
+	bool "Software virtual memory"
+	depends on ARCH_SUPPORTS_SVM
+	# The generic MM backend needs allocator-free svm_map_write() sections.
+	depends on !MMU || SLUB_TINY
+	select ARCH_WANTS_VMALLOC_NOMMU if MMU
+	select BINFMT_ELF_FDPIC if ARM && MMU
+	help
+	  Translate user addresses in software. ARM uses the generic MM
+	  page tables without a hardware walker. NOMMU UML uses SAS page
+	  tables and page-aware usercopy. Its host alias range is reserved
+	  for one root and 512 leaf tables on a single-CPU kernel.
+
+config ARCH_SUPPORTS_SVM_HARDWARE_PROTECTION
+	bool
+
+# The CPU writes exception frames onto the user stack with no fault to fill
+# a missing page in (Arm M-profile): a stack block gets all its PTEs, and
+# their protection, when it is made, or the mmap, exec or fork fails.
+config ARCH_SVM_STACK_PREFAULT
+	bool
+
+config SVM_HARDWARE_PROTECTION
+	bool "Per-process memory protection by hardware for SVM"
+	depends on SVM && MMU && ARCH_SUPPORTS_SVM_HARDWARE_PROTECTION
+	default y
+	help
+	  Let user code reach a physical page only while a PTE of its own mm
+	  allows it, and trap every other access through a physical address
+	  (include/linux/svm_hwprot.h, mm/svm/svm-hwprot.c).  The hardware is
+	  used like a TLB for access rights: an MPU on Arm Cortex-M
+	  (ARM_MPU_TRANSPARENT_EXPAND); host mprotect() for nommu UML.
+
+	  Without it there is no per-process protection: user code can reach
+	  all memory the kernel lets user mode reach, nothing traps a
+	  physical address that is not its own, and SVM relies on the
+	  translation in user code alone.
+
+	  If unsure, say 'Y'.
+
 #
 # For some reason microblaze and nios2 hard code SWAP=n.  Hopefully we can
 # add proper SWAP support to them, in which case this can be remove.
 #
+#
+# An architecture selects this when CONFIG_MMU manages user address spaces
+# only and the kernel itself cannot remap memory: vmalloc() is then backed by
+# kmalloc(), as on !MMU.
+#
+config ARCH_WANTS_VMALLOC_NOMMU
+	bool
+
+config VMALLOC_NOMMU
+	def_bool !MMU || ARCH_WANTS_VMALLOC_NOMMU
+
+config MMU_VMALLOC
+	def_bool MMU && !VMALLOC_NOMMU
+
 config ARCH_NO_SWAP
 	bool
 
@@ -1529,6 +1602,41 @@ config ARCH_HAS_PTDUMP
 
 config PTDUMP
 	bool
+
+config SVM_PAGETABLE
+	bool "SVM two-level page table"
+	depends on !MMU && (UML_NOMMU_SAS || ARM_MPU)
+	help
+	  Build the architecture-neutral 512-by-512 software page table used
+	  by SVM. Architecture code supplies readable table-page mappings to
+	  the instrumented task. This option alone does not enable SVM mappings.
+
+config SVM_PAGETABLE_KUNIT_TEST
+	bool "KUnit tests for the SVM page table"
+	depends on KUNIT && SVM_PAGETABLE
+	default KUNIT_ALL_TESTS
+	help
+	  Test the SVM table geometry, mapping and teardown operations.
+
+config SVM_RELOC_KUNIT_TEST
+	bool "KUnit tests for SVM source PA relocation history"
+	depends on KUNIT && SVM_PAGETABLE
+	default KUNIT_ALL_TESTS
+	help
+	  Test inherited source PA bindings, full-span resolution, destination
+	  retirement and moves, persistent reservations and capacity failures.
+	  Check metadata transactions and arithmetic without enabling an ARM
+	  fork runtime or validating architecture-specific pointer repair.
+
+config SVM_ALLOCATOR_KUNIT_TEST
+	bool "KUnit tests for SVM physical source reservations"
+	depends on KUNIT && SVM_PAGETABLE
+	default KUNIT_ALL_TESTS
+	help
+	  Test immutable history ownership, reservation-aware allocation,
+	  bounded quarantine, and complete allocation-span collision checks.
+	  Validate parent snapshots, excluded aliases and retained backing slack
+	  without enabling runnable ARM fork or changing ordinary MMU mappings.
 
 
 source "mm/damon/Kconfig"

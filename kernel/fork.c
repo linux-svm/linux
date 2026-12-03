@@ -39,9 +39,11 @@
 #include <linux/iocontext.h>
 #include <linux/key.h>
 #include <linux/kmsan.h>
+#include <linux/rbtree.h>
 #include <linux/binfmts.h>
 #include <linux/mman.h>
 #include <linux/mmu_notifier.h>
+#include <linux/svm_mmap.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
 #include <linux/mm_inline.h>
@@ -116,6 +118,17 @@
 #include <asm/mmu_context.h>
 #include <asm/cacheflush.h>
 #include <asm/tlbflush.h>
+#include <linux/svm.h>
+#include <linux/svm_sigframe.h>
+#include <linux/svm_fault.h>
+
+#ifndef arch_fork_pre_mm
+static inline int arch_fork_pre_mm(const struct task_struct *parent,
+				   const struct kernel_clone_args *args)
+{
+	return 0;
+}
+#endif
 
 /* For dup_mmap(). */
 #include "../mm/internal.h"
@@ -593,7 +606,7 @@ static inline void mm_free_pgd(struct mm_struct *mm)
 #else
 #define mm_alloc_pgd(mm)	(0)
 #define mm_free_pgd(mm)
-#endif /* CONFIG_MMU */
+#endif
 
 #ifdef CONFIG_MM_ID
 static DEFINE_IDA(mm_ida);
@@ -740,6 +753,9 @@ void __mmdrop(struct mm_struct *mm)
 	mm_destroy_cid(mm);
 	percpu_counter_destroy_many(mm->rss_stat, NR_MM_COUNTERS);
 
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	svm_mm_destroy(mm);
+#endif
 	free_mm(mm);
 }
 EXPORT_SYMBOL_GPL(__mmdrop);
@@ -1103,6 +1119,9 @@ static struct mm_struct *mm_init(struct mm_struct *mm, struct task_struct *p)
 	memset(&mm->rss_stat, 0, sizeof(mm->rss_stat));
 	spin_lock_init(&mm->page_table_lock);
 	spin_lock_init(&mm->arg_lock);
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	svm_mm_init(mm);
+#endif
 	mm_init_cpumask(mm);
 	mm_init_aio(mm);
 	mm_init_owner(mm, p);
@@ -1521,41 +1540,56 @@ void mm_exit_exec_release(struct task_struct *tsk, struct mm_struct *mm)
  * Allocates a new mm structure and duplicates the provided @oldmm structure
  * content into it.
  *
- * Return: the duplicated mm or NULL on failure.
+ * Return: the duplicated mm or an error pointer on failure.
  */
 static struct mm_struct *dup_mm(struct task_struct *tsk,
-				struct mm_struct *oldmm)
+				struct mm_struct *oldmm,
+				unsigned long child_stack)
 {
 	struct mm_struct *mm;
-	int err;
+	bool uprobe_locked = false;
+	int err = -ENOMEM;
 
 	mm = allocate_mm();
 	if (!mm)
 		goto fail_nomem;
 
 	uprobe_start_dup_mmap();
+	uprobe_locked = true;
+#ifdef CONFIG_MMU
 	if (mmap_write_lock_killable(oldmm)) {
+		err = -EINTR;
 		free_mm(mm);
 		goto fail_uprobe;
 	}
+#endif
 
 	memcpy(mm, oldmm, sizeof(*mm));
 
 	if (!mm_init(mm, tsk)) {
+#ifdef CONFIG_MMU
 		mmap_write_unlock(oldmm);
+#endif
 		goto fail_uprobe;
 	}
 
+#ifdef CONFIG_MMU
 	err = dup_mmap(mm, oldmm);
+#else
+	err = dup_mmap(mm, oldmm, child_stack);
+#endif
 	if (err)
 		goto free_pt;
 	uprobe_end_dup_mmap();
+	uprobe_locked = false;
 
 	mm->hiwater_rss = get_mm_rss(mm);
 	mm->hiwater_vm = mm->total_vm;
 
-	if (mm->binfmt && !try_module_get(mm->binfmt->module))
+	if (mm->binfmt && !try_module_get(mm->binfmt->module)) {
+		err = -ENOMEM;
 		goto free_pt;
+	}
 
 	return mm;
 
@@ -1564,15 +1598,15 @@ free_pt:
 	mm->binfmt = NULL;
 	mm_init_owner(mm, NULL);
 	mmput(mm);
-	if (!err)
-		return NULL;
 fail_uprobe:
-	uprobe_end_dup_mmap();
+	if (uprobe_locked)
+		uprobe_end_dup_mmap();
 fail_nomem:
-	return NULL;
+	return ERR_PTR(err);
 }
 
-static int copy_mm(u64 clone_flags, struct task_struct *tsk)
+static int copy_mm(u64 clone_flags, struct task_struct *tsk,
+		   unsigned long child_stack)
 {
 	struct mm_struct *mm, *oldmm;
 
@@ -1599,9 +1633,9 @@ static int copy_mm(u64 clone_flags, struct task_struct *tsk)
 		mmget(oldmm);
 		mm = oldmm;
 	} else {
-		mm = dup_mm(tsk, current->mm);
-		if (!mm)
-			return -ENOMEM;
+		mm = dup_mm(tsk, current->mm, child_stack);
+		if (IS_ERR(mm))
+			return PTR_ERR(mm);
 	}
 
 	tsk->mm = mm;
@@ -1842,6 +1876,29 @@ static void copy_seccomp(struct task_struct *p)
 #endif
 }
 
+/*
+ * H-49 storage form: clear_child_tid is held as the USER address it was given,
+ * VA or PA, and translated at use.  The early VA->PA translation that used to
+ * stand here was deleted by the M3 Track-B leg-2 VA-storage conformance batch.
+ *
+ * Two things made it wrong rather than merely redundant.  First, it was only
+ * half a rule: the other writer of this same field, copy_process()'s
+ * CLONE_CHILD_SETTID/CLEARTID store, takes args->child_tid verbatim, so the
+ * field already carried VAs on the clone path -- the clone path is the proof
+ * that VA storage works here, and it is the majority path.  Storing a PA on
+ * one path and a VA on the other made the field's form unknowable at the point
+ * of use.  Second, an early translation freezes a VA->PA resolution at syscall
+ * time and then holds it for the lifetime of the task, across any CoW break
+ * that MOVES the backing; the VA is stable across a break by construction,
+ * the PA is not.
+ *
+ * The consumers need no change: mm_release()'s put_user() goes through the
+ * uaccess seams, which translate SVM VAs at the access, and the futex wake
+ * beside it keys on the same user address (see the futex VA-keying note in
+ * kernel/futex/core.c).  The only PA->VA inverse in the tree was
+ * prctl_get_tid_address(), which was dead code (CONFIG_CHECKPOINT_RESTORE=n on
+ * every defconfig) and is deleted with this.
+ */
 SYSCALL_DEFINE1(set_tid_address, int __user *, tidptr)
 {
 	current->clear_child_tid = tidptr;
@@ -2209,6 +2266,13 @@ __latent_entropy struct task_struct *copy_process(
 	delayacct_tsk_init(p);	/* Must remain after dup_task_struct() */
 	p->flags &= ~(PF_SUPERPRIV | PF_WQ_WORKER | PF_IDLE | PF_NO_SETAFFINITY);
 	p->flags |= PF_FORKNOEXEC;
+#ifdef CONFIG_SVM_FAULT_HANDLER
+	p->svm_pending_op.kind = 0;
+	p->svm_pending_op.addr = svm_pa_from_ulong(0);
+	p->svm_pending_op.pc = svm_pa_from_ulong(0);
+	/* §2.2-7: the child inherits no livelock history from the parent. */
+	svm_pend_retry_reset(&p->svm_pending_op);
+#endif
 	INIT_LIST_HEAD(&p->children);
 	INIT_LIST_HEAD(&p->sibling);
 	rcu_copy_process(p);
@@ -2325,7 +2389,20 @@ __latent_entropy struct task_struct *copy_process(
 	retval = copy_signal(clone_flags, p);
 	if (retval)
 		goto bad_fork_cleanup_sighand;
-	retval = copy_mm(clone_flags, p);
+	/*
+	 * spec_fdpic-pa-tls §2.5 (F-1): reject an overflowed signal-frame
+	 * ledger before duplicating the mm.
+	 */
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	retval = svm_fork_precheck(clone_flags);
+	if (retval)
+		goto bad_fork_cleanup_signal;
+#endif
+	/* Arch task-state refusal must precede all child-MM copying/publication. */
+	retval = arch_fork_pre_mm(current, args);
+	if (retval)
+		goto bad_fork_cleanup_signal;
+	retval = copy_mm(clone_flags, p, args->stack);
 	if (retval)
 		goto bad_fork_cleanup_signal;
 	retval = copy_namespaces(clone_flags, p);
@@ -2336,7 +2413,8 @@ __latent_entropy struct task_struct *copy_process(
 		goto bad_fork_cleanup_namespaces;
 	retval = copy_thread(p, args);
 	if (retval)
-		goto bad_fork_cleanup_io;
+		goto bad_fork_cleanup_thread;
+
 
 	stackleak_task_init(p);
 
@@ -2620,7 +2698,6 @@ bad_fork_free_pid:
 		free_pid(pid);
 bad_fork_cleanup_thread:
 	exit_thread(p);
-bad_fork_cleanup_io:
 	if (p->io_context)
 		exit_io_context(p);
 bad_fork_cleanup_namespaces:
@@ -2795,6 +2872,22 @@ pid_t kernel_clone(struct kernel_clone_args *args)
 			trace = 0;
 	}
 
+#if defined(CONFIG_ARM) && defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	/*
+	 * On ARM the child's stack pointer is a physical address (the CPU stacks
+	 * exception frames through it).  Translate the VA the caller gave,
+	 * through the byte below it: the top may be one past the block.  The
+	 * walk faults the page in for a store, which also breaks CoW there.
+	 */
+	if (args->stack) {
+		unsigned long pa;
+		int ret = svm_user_resolve(args->stack - 1, true, &pa, NULL);
+
+		if (ret)
+			return ret;
+		args->stack = pa + 1;
+	}
+#endif
 	p = copy_process(NULL, trace, NUMA_NO_NODE, args);
 	add_latent_entropy();
 
@@ -2878,16 +2971,13 @@ pid_t user_mode_thread(int (*fn)(void *), void *arg, unsigned long flags)
 #ifdef __ARCH_WANT_SYS_FORK
 SYSCALL_DEFINE0(fork)
 {
-#ifdef CONFIG_MMU
 	struct kernel_clone_args args = {
 		.exit_signal = SIGCHLD,
 	};
 
+	if (!IS_ENABLED(CONFIG_MMU) && !svm_fork_enabled(current->mm))
+		return -EINVAL;
 	return kernel_clone(&args);
-#else
-	/* can not support in nommu mode */
-	return -EINVAL;
-#endif
 }
 #endif
 

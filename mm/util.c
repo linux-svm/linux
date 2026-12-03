@@ -25,6 +25,7 @@
 #include <linux/sizes.h>
 #include <linux/compat.h>
 #include <linux/fsnotify.h>
+#include <linux/svm_identity.h>
 #include <linux/page_idle.h>
 
 #include <linux/uaccess.h>
@@ -575,6 +576,25 @@ unsigned long vm_mmap_pgoff(struct file *file, unsigned long addr,
 	ret = security_mmap_file(file, prot, flag);
 	if (!ret)
 		ret = fsnotify_mmap_perm(file, prot, off, len);
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	/* FDPIC ld.so marks independently mapped read-only PT_LOAD segments. */
+	if (!ret && file && !addr && mm->svm_abi_era &&
+	    flag == (MAP_PRIVATE | MAP_EXECUTABLE | MAP_DENYWRITE) &&
+	    (prot & PROT_READ) &&
+	    !(prot & ~(PROT_READ | PROT_EXEC))) {
+		loff_t size = i_size_read(file_inode(file));
+
+		if (!(file->f_mode & FMODE_READ))
+			return -EACCES;
+		if ((prot & PROT_EXEC) && path_noexec(&file->f_path))
+			return -EPERM;
+		if (!S_ISREG(file_inode(file)->i_mode) || off < 0 ||
+		    !len || off >= size || len > size - off ||
+		    PAGE_ALIGN(len) < len)
+			return -EINVAL;
+		return svm_identity_map(file, off, len, len, prot & PROT_EXEC);
+	}
+#endif
 	if (!ret) {
 		if (mmap_write_lock_killable(mm))
 			return -EINTR;
@@ -864,6 +884,14 @@ static int overcommit_kbytes_handler(const struct ctl_table *table, int write,
 }
 
 static const struct ctl_table util_sysctl_table[] = {
+	{
+		.procname	= "max_map_count",
+		.data		= &sysctl_max_map_count,
+		.maxlen		= sizeof(sysctl_max_map_count),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= SYSCTL_ZERO,
+	},
 	{
 		.procname	= "overcommit_memory",
 		.data		= &sysctl_overcommit_memory,

@@ -123,6 +123,20 @@ extern int mmap_rnd_compat_bits __read_mostly;
  * s390 does this to prevent multiplexing of hardware bits
  * related to the physical page in case of virtualization.
  */
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+/*
+ * Lazy PA Translation (the MPU traps a stale PA, the kernel maps it to the
+ * new one) needs that map to be one to one.  The zero page and KSM break it:
+ * one old PA, a new PA per user address.  A program that relies on Lazy PA
+ * gets neither (the human, 2026-11-14; design note §13).
+ */
+static inline bool svm_mm_lazy_pa(const struct mm_struct *mm)
+{
+	return !mm->svm_pessimistic_xlat;
+}
+#define mm_forbids_zeropage(mm)	svm_mm_lazy_pa(mm)
+#endif
+
 #ifndef mm_forbids_zeropage
 #define mm_forbids_zeropage(X)	(0)
 #endif
@@ -261,6 +275,17 @@ extern struct rb_root nommu_region_tree;
 extern struct rw_semaphore nommu_region_sem;
 
 extern unsigned int kobjsize(const void *objp);
+
+/* NOMMU regions own backing; VMAs describe the addresses seen by the task. */
+static inline unsigned long nommu_vma_backing(const struct vm_area_struct *vma,
+					     unsigned long address)
+{
+	const struct vm_region *region = vma->vm_region;
+
+	return region->vm_start +
+		((vma->vm_pgoff - region->vm_pgoff) << PAGE_SHIFT) +
+		address - vma->vm_start;
+}
 #endif
 
 /*
@@ -376,6 +401,10 @@ enum {
 	DECLARE_VMA_BIT_ALIAS(ARM64_BTI, ARCH_1),	/* arm64 */
 	DECLARE_VMA_BIT_ALIAS(ARCH_CLEAR, ARCH_1),	/* sparc64, arm64 */
 	DECLARE_VMA_BIT_ALIAS(MAPPED_COPY, ARCH_1),	/* !CONFIG_MMU */
+#ifndef CONFIG_MMU
+	/* No userfaultfd write protection without an MMU. */
+	DECLARE_VMA_BIT_ALIAS(SVM_NATIVE_ALIAS, UFFD_WP),
+#endif
 	DECLARE_VMA_BIT_ALIAS(MTE, HIGH_ARCH_4),	/* arm64 */
 	DECLARE_VMA_BIT_ALIAS(MTE_ALLOWED, HIGH_ARCH_5),/* arm64 */
 #ifdef CONFIG_STACK_GROWSUP
@@ -406,7 +435,13 @@ enum {
 #endif
 #define VM_PFNMAP	INIT_VM_FLAG(PFNMAP)
 #define VM_MAYBE_GUARD	INIT_VM_FLAG(MAYBE_GUARD)
+#ifdef CONFIG_MMU
 #define VM_UFFD_WP	INIT_VM_FLAG(UFFD_WP)
+#else
+#define VM_UFFD_WP	VM_NONE
+/* Loader/pre-TLS pointers retain native identity after SVM bootstrap. */
+#define VM_SVM_NATIVE_ALIAS INIT_VM_FLAG(SVM_NATIVE_ALIAS)
+#endif
 #define VM_LOCKED	INIT_VM_FLAG(LOCKED)
 #define VM_IO		INIT_VM_FLAG(IO)
 #define VM_SEQ_READ	INIT_VM_FLAG(SEQ_READ)
@@ -419,6 +454,11 @@ enum {
 #define VM_HUGETLB	INIT_VM_FLAG(HUGETLB)
 #define VM_SYNC		INIT_VM_FLAG(SYNC)
 #define VM_ARCH_1	INIT_VM_FLAG(ARCH_1)
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+/* A stack: backed by one physically contiguous block (mm/svm/svm-stack.c). */
+#define VMA_SVM_STACK_BIT	VMA_ARCH_1_BIT
+#define VM_SVM_STACK	VM_ARCH_1
+#endif
 #define VM_WIPEONFORK	INIT_VM_FLAG(WIPEONFORK)
 #define VM_DONTDUMP	INIT_VM_FLAG(DONTDUMP)
 #ifdef CONFIG_MEM_SOFT_DIRTY
@@ -3532,6 +3572,9 @@ long get_user_pages(unsigned long start, unsigned long nr_pages,
 		    unsigned int gup_flags, struct page **pages);
 long pin_user_pages(unsigned long start, unsigned long nr_pages,
 		    unsigned int gup_flags, struct page **pages);
+long pin_user_pages_mm(struct mm_struct *mm, unsigned long start,
+		       unsigned long nr_pages, unsigned int gup_flags,
+		       struct page **pages);
 long get_user_pages_unlocked(unsigned long start, unsigned long nr_pages,
 		    struct page **pages, unsigned int gup_flags);
 long pin_user_pages_unlocked(unsigned long start, unsigned long nr_pages,

@@ -10,6 +10,9 @@
  * Copyright 1993, 1994: Eric Youngdale (ericy@cais.com).
  */
 
+#if defined(CONFIG_UML_SVM_GENERIC_MMU) && defined(CONFIG_SVM)
+#include <linux/svm_abi.h>
+#endif
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/fs.h>
@@ -161,6 +164,10 @@ static int padzero(unsigned long address)
 #define ELF_BASE_PLATFORM NULL
 #endif
 
+#ifndef ELF_BOOTSTRAP_ADDR
+#define ELF_BOOTSTRAP_ADDR(addr) (addr)
+#endif
+
 static int
 create_elf_tables(struct linux_binprm *bprm, const struct elfhdr *exec,
 		unsigned long interp_load_addr,
@@ -249,18 +256,18 @@ create_elf_tables(struct linux_binprm *bprm, const struct elfhdr *exec,
 	NEW_AUX_ENT(AT_HWCAP, ELF_HWCAP);
 	NEW_AUX_ENT(AT_PAGESZ, ELF_EXEC_PAGESIZE);
 	NEW_AUX_ENT(AT_CLKTCK, CLOCKS_PER_SEC);
-	NEW_AUX_ENT(AT_PHDR, phdr_addr);
+	NEW_AUX_ENT(AT_PHDR, ELF_BOOTSTRAP_ADDR(phdr_addr));
 	NEW_AUX_ENT(AT_PHENT, sizeof(struct elf_phdr));
 	NEW_AUX_ENT(AT_PHNUM, exec->e_phnum);
-	NEW_AUX_ENT(AT_BASE, interp_load_addr);
+	NEW_AUX_ENT(AT_BASE, ELF_BOOTSTRAP_ADDR(interp_load_addr));
 	NEW_AUX_ENT(AT_FLAGS, bprm_at_flags(bprm));
-	NEW_AUX_ENT(AT_ENTRY, e_entry);
+	NEW_AUX_ENT(AT_ENTRY, ELF_BOOTSTRAP_ADDR(e_entry));
 	NEW_AUX_ENT(AT_UID, from_kuid_munged(cred->user_ns, cred->uid));
 	NEW_AUX_ENT(AT_EUID, from_kuid_munged(cred->user_ns, cred->euid));
 	NEW_AUX_ENT(AT_GID, from_kgid_munged(cred->user_ns, cred->gid));
 	NEW_AUX_ENT(AT_EGID, from_kgid_munged(cred->user_ns, cred->egid));
 	NEW_AUX_ENT(AT_SECURE, bprm->secureexec);
-	NEW_AUX_ENT(AT_RANDOM, (elf_addr_t)(unsigned long)u_rand_bytes);
+	NEW_AUX_ENT(AT_RANDOM, ELF_BOOTSTRAP_ADDR((unsigned long)u_rand_bytes));
 #ifdef ELF_HWCAP2
 	NEW_AUX_ENT(AT_HWCAP2, ELF_HWCAP2);
 #endif
@@ -270,14 +277,14 @@ create_elf_tables(struct linux_binprm *bprm, const struct elfhdr *exec,
 #ifdef ELF_HWCAP4
 	NEW_AUX_ENT(AT_HWCAP4, ELF_HWCAP4);
 #endif
-	NEW_AUX_ENT(AT_EXECFN, bprm->exec);
+	NEW_AUX_ENT(AT_EXECFN, ELF_BOOTSTRAP_ADDR(bprm->exec));
 	if (k_platform) {
 		NEW_AUX_ENT(AT_PLATFORM,
-			    (elf_addr_t)(unsigned long)u_platform);
+			    ELF_BOOTSTRAP_ADDR((unsigned long)u_platform));
 	}
 	if (k_base_platform) {
 		NEW_AUX_ENT(AT_BASE_PLATFORM,
-			    (elf_addr_t)(unsigned long)u_base_platform);
+			    ELF_BOOTSTRAP_ADDR((unsigned long)u_base_platform));
 	}
 	if (bprm->have_execfd) {
 		NEW_AUX_ENT(AT_EXECFD, bprm->execfd);
@@ -328,7 +335,7 @@ create_elf_tables(struct linux_binprm *bprm, const struct elfhdr *exec,
 	p = mm->arg_end = mm->arg_start;
 	while (argc-- > 0) {
 		size_t len;
-		if (put_user((elf_addr_t)p, sp++))
+		if (put_user((elf_addr_t)ELF_BOOTSTRAP_ADDR(p), sp++))
 			return -EFAULT;
 		len = strnlen_user((void __user *)p, MAX_ARG_STRLEN);
 		if (!len || len > MAX_ARG_STRLEN)
@@ -343,7 +350,7 @@ create_elf_tables(struct linux_binprm *bprm, const struct elfhdr *exec,
 	mm->env_end = mm->env_start = p;
 	while (envc-- > 0) {
 		size_t len;
-		if (put_user((elf_addr_t)p, sp++))
+		if (put_user((elf_addr_t)ELF_BOOTSTRAP_ADDR(p), sp++))
 			return -EFAULT;
 		len = strnlen_user((void __user *)p, MAX_ARG_STRLEN);
 		if (!len || len > MAX_ARG_STRLEN)
@@ -1010,6 +1017,20 @@ out_free_interp:
 	retval = begin_new_exec(bprm);
 	if (retval)
 		goto out_free_dentry;
+#if defined(CONFIG_UML_SVM_GENERIC_MMU) && defined(CONFIG_SVM)
+	{
+		struct svm_abi_note_desc note;
+
+		if (interpreter)
+			retval = svm_abi_read_file(interpreter, interp_elf_phdata,
+						   interp_elf_ex->e_phnum, 1, &note);
+		else
+			retval = svm_abi_read_file(bprm->file, elf_phdata,
+						   elf_ex->e_phnum, 0, &note);
+		if (!retval && note.abi)
+			current->mm->svm_tcb_size = note.tcb_size;
+	}
+#endif
 
 	/* Do this immediately, since STACK_TOP as used in setup_arg_pages
 	   may depend on the personality.  */

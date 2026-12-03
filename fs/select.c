@@ -1075,6 +1075,7 @@ SYSCALL_DEFINE3(poll, struct pollfd __user *, ufds, unsigned int, nfds,
 		struct restart_block *restart_block;
 
 		restart_block = &current->restart_block;
+		/* Raw userspace VA retained across restart and inherited at fork. */
 		restart_block->poll.ufds = ufds;
 		restart_block->poll.nfds = nfds;
 

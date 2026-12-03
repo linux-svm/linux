@@ -50,6 +50,9 @@
 #include <linux/memfd.h>
 
 #include <linux/uaccess.h>
+#include <linux/svm_pin.h>
+#include <linux/svm_stack.h>
+
 #include <asm/cacheflush.h>
 #include <asm/tlb.h>
 #include <asm/mmu_context.h>
@@ -114,6 +117,11 @@ static int check_brk_limits(unsigned long addr, unsigned long len)
 	return mlock_future_ok(mm, is_def_locked, len) ? 0 : -EAGAIN;
 }
 
+#ifndef arch_brk_address
+#define arch_brk_address(addr) (addr)
+#define arch_brk_result(addr) (addr)
+#endif
+
 SYSCALL_DEFINE1(brk, unsigned long, brk)
 {
 	unsigned long newbrk, oldbrk, origbrk;
@@ -124,6 +132,7 @@ SYSCALL_DEFINE1(brk, unsigned long, brk)
 	LIST_HEAD(uf);
 	struct vma_iterator vmi;
 
+	brk = arch_brk_address(brk);
 	if (mmap_write_lock_killable(mm))
 		return -EINTR;
 
@@ -207,12 +216,12 @@ success_unlocked:
 	userfaultfd_unmap_complete(mm, &uf);
 	if (populate)
 		mm_populate(oldbrk, newbrk - oldbrk);
-	return brk;
+	return arch_brk_result(brk);
 
 out:
 	mm->brk = origbrk;
 	mmap_write_unlock(mm);
-	return origbrk;
+	return arch_brk_result(origbrk);
 }
 
 /*
@@ -428,6 +437,23 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 	if (!mlock_future_ok(mm, vma_flags_test(&vma_flags, VMA_LOCKED_BIT), len))
 		return -EAGAIN;
 
+#ifdef CONFIG_SVM
+	/* A native SP needs contiguous backing, including NPTL and altstacks. */
+	if ((flags & (MAP_STACK | MAP_ANONYMOUS | MAP_TYPE)) ==
+	    (MAP_STACK | MAP_ANONYMOUS | MAP_PRIVATE))
+		flags |= MAP_SVM_AFFINE;
+	if (flags & MAP_SVM_AFFINE)
+		flags |= MAP_STACK_SEGMENT;
+	/*
+	 * A stack segment is private, anonymous and of fixed size, and not
+	 * executable: only VA == PA memory is.
+	 */
+	if ((flags & MAP_STACK_SEGMENT) &&
+	    (file || (flags & MAP_TYPE) != MAP_PRIVATE ||
+	     (flags & MAP_GROWSDOWN) || (prot & PROT_EXEC)))
+		return -EINVAL;
+#endif
+
 	if (file) {
 		struct inode *inode = file_inode(file);
 		unsigned long flags_mask;
@@ -550,6 +576,23 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 			 * Set pgoff according to addr for the anon rmap.
 			 */
 			pgoff = addr >> PAGE_SHIFT;
+#ifdef CONFIG_SVM
+			/*
+			 * A stack segment is used through its physical
+			 * address, so it is one contiguous block that fork
+			 * copies whole and that is never copied on write: a
+			 * mapping with its own vm_ops, not anonymous memory.
+			 * Plain MAP_STACK stays the upstream hint.  No
+			 * VM_MAYEXEC: mprotect(PROT_EXEC) fails too.
+			 */
+			if (flags & MAP_STACK_SEGMENT) {
+				vma_flags_set(&vma_flags, VMA_SVM_STACK_BIT,
+					      VMA_SHARED_BIT, VMA_MAYSHARE_BIT,
+					      VMA_DONTEXPAND_BIT);
+				vma_flags_clear(&vma_flags, VMA_MAYEXEC_BIT);
+				pgoff = 0;
+			}
+#endif
 			break;
 		default:
 			return -EINVAL;
@@ -571,6 +614,28 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 	}
 
 	addr = mmap_region(file, addr, len, vma_flags, pgoff, uf);
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+	if (!IS_ERR_VALUE(addr))
+		um_tlb_mark_sync(mm, addr, addr + len);
+#endif
+#ifdef CONFIG_SVM
+	if ((flags & MAP_SVM_AFFINE) && !IS_ERR_VALUE(addr)) {
+		int err = svm_stack_allow_relro(mm, addr);
+
+		if (err) {
+			do_munmap(mm, addr, len, uf);
+			return err;
+		}
+	}
+#endif
+#ifdef CONFIG_ARCH_SVM_STACK_PREFAULT
+	if ((flags & MAP_STACK_SEGMENT) && !IS_ERR_VALUE(addr)) {
+		int err = svm_stack_mmap_prefault(mm, addr, uf);
+
+		if (err)
+			return err;
+	}
+#endif
 	if (!IS_ERR_VALUE(addr) &&
 	    (vma_flags_test(&vma_flags, VMA_LOCKED_BIT) ||
 	     (flags & (MAP_POPULATE | MAP_NONBLOCK)) == MAP_POPULATE))
@@ -1494,14 +1559,6 @@ int sysctl_legacy_va_layout;
 #endif
 
 static const struct ctl_table mmap_table[] = {
-		{
-				.procname       = "max_map_count",
-				.data           = &sysctl_max_map_count,
-				.maxlen         = sizeof(sysctl_max_map_count),
-				.mode           = 0644,
-				.proc_handler   = proc_dointvec_minmax,
-				.extra1         = SYSCTL_ZERO,
-		},
 #if defined(HAVE_ARCH_PICK_MMAP_LAYOUT) || \
 		defined(CONFIG_ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT)
 		{
@@ -1548,7 +1605,8 @@ void __init mmap_init(void)
 	ret = percpu_counter_init(&vm_committed_as, 0, GFP_KERNEL);
 	VM_BUG_ON(ret);
 #ifdef CONFIG_SYSCTL
-	register_sysctl_init("vm", mmap_table);
+	if (ARRAY_SIZE(mmap_table))
+		register_sysctl_init("vm", mmap_table);
 #endif
 	vma_state_init();
 }
@@ -1819,6 +1877,14 @@ __latent_entropy int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
 	}
 	/* a new mm has just been created */
 	retval = arch_dup_mmap(oldmm, mm);
+#ifdef CONFIG_SVM
+	/* The child's stack blocks get their PTEs, as at mmap. */
+	if (!retval)
+		retval = svm_stack_dup_mmap(mm);
+	/* Pinned pages were copied to the child: pin the copies there too. */
+	if (!retval)
+		retval = svm_pin_dup_mmap(mm, oldmm);
+#endif
 loop_out:
 	vma_iter_free(&vmi);
 	if (!retval) {

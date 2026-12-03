@@ -58,6 +58,7 @@
 #include <asm/siginfo.h>
 #include <asm/cacheflush.h>
 #include <asm/syscall.h>	/* for syscall_get_* */
+#include <linux/svm_stack.h>
 
 #include "time/posix-timers.h"
 
@@ -4506,6 +4507,23 @@ do_sigaltstack (const stack_t *ss, stack_t *oss, unsigned long sp,
 		    t->sas_ss_size == ss_size &&
 		    t->sas_ss_flags == ss_flags)
 			return 0;
+
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+		/* The CPU runs on the altstack by PA: it must lie in one stack block. */
+		if (ss_mode != SS_DISABLE) {
+			unsigned long pa;
+
+			if (unlikely(ss_size < min_ss_size))
+				return -ENOMEM;
+
+			mmap_read_lock(t->mm);
+			pa = svm_stack_range_va_to_pa(t->mm, (unsigned long)ss_sp,
+						      ss_size);
+			mmap_read_unlock(t->mm);
+			if (!pa)
+				return -EINVAL;
+		}
+#endif
 
 		sigaltstack_lock();
 		if (ss_mode == SS_DISABLE) {

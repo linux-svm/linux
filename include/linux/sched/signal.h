@@ -13,6 +13,7 @@
 #include <linux/pid.h>
 #include <linux/posix-timers.h>
 #include <linux/mm_types.h>
+#include <linux/svm_stack.h>
 #include <asm/ptrace.h>
 
 /*
@@ -593,6 +594,22 @@ int kill_cad_pid(int sig, int priv);
 
 static inline int __on_sig_stack(unsigned long sp)
 {
+#ifdef CONFIG_ARM_SVM_TABLE
+	int ret = arm_svm_on_sig_stack(sp);
+
+	if (ret >= 0)
+		return ret;
+#endif
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	/*
+	 * @sp is a PA on a stack block, sas_ss_sp the VA the user registered.
+	 * shortcut: the block list is walked with preemption off instead of
+	 * under mmap_lock (callers may hold a spinlock) -- safe on UP only.
+	 */
+	preempt_disable();
+	sp = current->mm ? svm_stack_pa_to_va(current->mm, sp) : 0;
+	preempt_enable();
+#endif
 #ifdef CONFIG_STACK_GROWSUP
 	return sp >= current->sas_ss_sp &&
 		sp - current->sas_ss_sp < current->sas_ss_size;
@@ -639,6 +656,28 @@ static inline void sas_ss_reset(struct task_struct *p)
 
 static inline unsigned long sigsp(unsigned long sp, struct ksignal *ksig)
 {
+#ifdef CONFIG_ARM_SVM_TABLE
+	if (unlikely(ksig->ka.sa.sa_flags & SA_ONSTACK)) {
+		unsigned long top;
+		int ret = arm_svm_sigaltstack_top(sp, &top);
+
+		if (ret != -1)
+			return ret > 0 ? top : ret < 0 ? 0 : sp;
+	}
+#endif
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+	/* The CPU runs on the altstack by PA: the top of its block range, or 0. */
+	if (unlikely((ksig->ka.sa.sa_flags & SA_ONSTACK)) && ! sas_ss_flags(sp)) {
+		unsigned long pa;
+
+		preempt_disable();	/* shortcut: as in __on_sig_stack() */
+		pa = svm_stack_range_va_to_pa(current->mm, current->sas_ss_sp,
+					      current->sas_ss_size);
+		preempt_enable();
+		return pa ? pa + current->sas_ss_size : 0;
+	}
+	return sp;
+#else
 	if (unlikely((ksig->ka.sa.sa_flags & SA_ONSTACK)) && ! sas_ss_flags(sp))
 #ifdef CONFIG_STACK_GROWSUP
 		return current->sas_ss_sp;
@@ -646,6 +685,7 @@ static inline unsigned long sigsp(unsigned long sp, struct ksignal *ksig)
 		return current->sas_ss_sp + current->sas_ss_size;
 #endif
 	return sp;
+#endif
 }
 
 extern void __cleanup_sighand(struct sighand_struct *);

@@ -23,6 +23,7 @@
 #include <linux/futex_types.h>
 #include <linux/rseq_types.h>
 #include <linux/bitmap.h>
+#include <linux/svm.h>
 
 #include <asm/mmu.h>
 
@@ -714,6 +715,14 @@ struct vm_region {
 	unsigned long	vm_pgoff;	/* the offset in vm_file corresponding to vm_start */
 	struct file	*vm_file;	/* the backing file or NULL */
 
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
+	/* Original backing allocation identity; preserved across region splits. */
+	u64 svm_fork_origin;
+	/* Actual published VMA owners, serialized by nommu_region_sem. */
+	struct list_head svm_cow_vmas;
+	unsigned long svm_cow_mms;
+	bool svm_cow_backing;
+#endif
 	int		vm_usage;	/* region usage count (access under nommu_region_sem) */
 	bool		vm_icache_flushed : 1; /* true if the icache has been flushed for
 						* this region */
@@ -1037,6 +1046,13 @@ struct vm_area_struct {
 #endif
 #ifndef CONFIG_MMU
 	struct vm_region *vm_region;	/* NOMMU mapping region */
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
+	struct list_head svm_cow_link;
+	/* Retained explicit SHARE05 backing; independent of future fork policy. */
+	bool svm_share_write;
+	/* Permanent per-mapping seal; clearing helper04 policy never removes it. */
+	bool svm_relro_sealed;
+#endif
 #endif
 #ifdef CONFIG_NUMA
 	struct mempolicy *vm_policy;	/* NUMA policy for the VMA */
@@ -1354,6 +1370,19 @@ struct mm_struct {
 
 		struct linux_binfmt *binfmt;
 
+#if defined(CONFIG_SVM) && (!defined(CONFIG_MMU) || defined(CONFIG_UML_SVM_GENERIC_MMU))
+		u32 svm_tcb_size;
+#endif
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
+		/* FDPIC ABI era established by the executable's SVM note. */
+		u32 svm_abi_era;
+		/* Set only after a checked TLS root installation. */
+		bool svm_runtime_ready;
+#if defined(CONFIG_SVM) && !defined(CONFIG_MMU)
+		struct svm_pagetable *svm_pagetable;
+#endif
+#endif
+
 		/* Architecture-specific MM context */
 		mm_context_t context;
 
@@ -1457,6 +1486,37 @@ struct mm_struct {
 #ifdef CONFIG_MM_ID
 		mm_id_t mm_id;
 #endif /* CONFIG_MM_ID */
+#if defined(CONFIG_SVM) && defined(CONFIG_MMU)
+		/* SVM (mm/svm/); reset by svm_mm_init() for exec and fork. */
+#define SVM_PIN_TABLE_MAX 128
+		/* PR_SVM_PIN_SPAN pins (mm/svm/svm_pin.c). */
+		struct {
+			struct {
+				u32 token;
+				u8 state;
+				unsigned long va, len, node_id, first_off;
+				unsigned int nr_pages;
+				struct page **pages;
+			} entries[SVM_PIN_TABLE_MAX];
+			u32 live, next_gen;
+		} svm_pin_table;
+		/* Per-mm counters (enum svm_mm_stat_id, /proc/svm/self_stats). */
+		atomic_long_t svm_mm_stats[SVM_MM_STAT_NR];
+		/* Stack blocks (mm/svm/svm-stack.c), under mmap_lock. */
+		struct list_head svm_stack_blocks;
+		/* FDPIC ABI era selected from the executable's .note.svm. */
+		u32 svm_abi_era;
+		/*
+		 * The program translates before every access (T() / T_w()) and
+		 * does not rely on Lazy PA Translation, so it may share the
+		 * zero page and KSM pages (svm_mm_lazy_pa()).
+		 * TODO: set from .note.svm; no program sets it today.
+		 */
+		bool svm_pessimistic_xlat;
+		/* Where PR_SVM_INSTALL_L1_TLS put the table root in the TCB. */
+		unsigned long svm_l1_tls_offset;
+		bool svm_l1_tls_valid;
+#endif
 	} __randomize_layout;
 
 	/*
