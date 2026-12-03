@@ -3,6 +3,7 @@
 #define _LINUX_PRCTL_H
 
 #include <linux/types.h>
+#include <linux/svm_prctl.h>
 
 /* Values to pass as first argument to prctl() */
 
@@ -415,5 +416,7 @@ struct prctl_mm_map {
 # define PR_CFI_ENABLE		_BITUL(0)
 # define PR_CFI_DISABLE		_BITUL(1)
 # define PR_CFI_LOCK		_BITUL(2)
+
+#include <linux/svm_prctl.h>
 
 #endif /* _LINUX_PRCTL_H */
