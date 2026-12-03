@@ -20,8 +20,11 @@ obj-y = config.o exec.o exitcode.o irq.o ksyms.o mem.o \
 	um_arch.o umid.o kmsg_dump.o capflags.o skas/
 obj-y += load_file.o
 obj-$(CONFIG_MMU) += mem-pgtable.o tlb.o trap-mmu.o
+obj-$(CONFIG_UML_SVM_GENERIC_MMU) += svm_cycles.o
+obj-$(CONFIG_UML_SVM_TABLE_KUNIT_TEST) += svm_table_test.o svm_share_test.o
 ifneq ($(CONFIG_MMU),y)
 obj-y += trap-nommu.o
+obj-$(CONFIG_SVM) += svm_table.o svm_uaccess.o
 endif
 
 obj-$(CONFIG_BLK_DEV_INITRD) += initrd.o
@@ -30,6 +33,8 @@ obj-$(CONFIG_OF) += dtb.o
 obj-$(CONFIG_EARLY_PRINTK) += early_printk.o
 obj-$(CONFIG_STACKTRACE) += stacktrace.o
 obj-$(CONFIG_SMP) += smp.o
+
+CFLAGS_process.o += -fomit-frame-pointer
 
 USER_OBJS := config.o
 

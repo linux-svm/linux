@@ -246,6 +246,7 @@ out_kill:
 		fatal_sigsegv();
 }
 
+#ifndef CONFIG_UML_NOMMU_SAS
 extern unsigned long current_stub_stack(void);
 
 static void get_skas_faultinfo(int pid, struct faultinfo *fi)
@@ -274,6 +275,8 @@ static void handle_trap(struct uml_pt_regs *regs)
 
 	handle_syscall(regs);
 }
+
+#endif /* CONFIG_UML_NOMMU_SAS */
 
 extern char __syscall_stub_start[];
 
@@ -544,6 +547,7 @@ out_unmap:
 static int unscheduled_userspace_iterations;
 extern unsigned long tt_extra_sched_jiffies;
 
+#ifndef CONFIG_UML_NOMMU_SAS
 void userspace(struct uml_pt_regs *regs)
 {
 	int err, status, op;
@@ -608,7 +612,9 @@ void userspace(struct uml_pt_regs *regs)
 			/* Mark pending syscalls for flushing */
 			proc_data->syscall_data_len = mm_id->syscall_data_len;
 
+			uml_set_user_running(1);
 			wait_stub_done_seccomp(mm_id, 0, 0);
+			uml_set_user_running(0);
 
 			sig = proc_data->signal;
 
@@ -684,13 +690,16 @@ void userspace(struct uml_pt_regs *regs)
 			else
 				op = PTRACE_SYSEMU;
 
+			uml_set_user_running(1);
 			if (ptrace(op, pid, 0, 0)) {
+				uml_set_user_running(0);
 				printk(UM_KERN_ERR "%s - ptrace continue failed, op = %d, errno = %d\n",
 				       __func__, op, errno);
 				fatal_sigsegv();
 			}
 
 			CATCH_EINTR(err = waitpid(pid, &status, WUNTRACED | __WALL));
+			uml_set_user_running(0);
 			if (err < 0) {
 				printk(UM_KERN_ERR "%s - wait failed, errno = %d\n",
 				       __func__, errno);
@@ -790,6 +799,7 @@ void userspace(struct uml_pt_regs *regs)
 		}
 	}
 }
+#endif /* CONFIG_UML_NOMMU_SAS */
 
 void new_thread(void *stack, jmp_buf *buf, void (*handler)(void))
 {

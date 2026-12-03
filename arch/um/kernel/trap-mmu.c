@@ -138,7 +138,7 @@ fail:
  * segv().
  */
 int handle_page_fault(unsigned long address, unsigned long ip,
-		      int is_write, int is_user, int *code_out)
+		      int is_write, int is_exec, int is_user, int *code_out)
 {
 	struct mm_struct *mm = current->mm;
 	struct vm_area_struct *vma;
@@ -164,7 +164,11 @@ retry:
 		goto out_nosemaphore;
 
 	*code_out = SEGV_ACCERR;
-	if (is_write) {
+	if (is_exec) {
+		if (!(vma->vm_flags & VM_EXEC))
+			goto out;
+		flags |= FAULT_FLAG_INSTRUCTION;
+	} else if (is_write) {
 		if (!(vma->vm_flags & VM_WRITE))
 			goto out;
 		flags |= FAULT_FLAG_WRITE;

@@ -18,7 +18,7 @@ static inline void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 {
 }
 
-#ifdef CONFIG_MMU
+#if defined(CONFIG_MMU) || defined(CONFIG_SVM)
 #define init_new_context init_new_context
 extern int init_new_context(struct task_struct *task, struct mm_struct *mm);
 

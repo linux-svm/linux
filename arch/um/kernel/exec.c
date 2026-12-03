@@ -30,6 +30,10 @@ void flush_thread(void)
 
 void start_thread(struct pt_regs *regs, unsigned long eip, unsigned long esp)
 {
+	if (IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU)) {
+		eip = uml_svm_va_to_alias(eip);
+		esp = uml_svm_va_to_alias(esp);
+	}
 	PT_REGS_IP(regs) = eip;
 	PT_REGS_SP(regs) = esp;
 	clear_thread_flag(TIF_SINGLESTEP);

@@ -60,12 +60,33 @@ void __init arch_mm_preinit(void)
 	/* Safe to call after jump_label_init(). Enables KASAN. */
 	kasan_init_generic();
 
+	/*
+	 * This prefix is NX with an MMU.  Contiguous execmem uses the buddy
+	 * allocator and cannot distinguish NX pages when allocating module text.
+	 * Keep the early reservation instead of returning the prefix to it.
+	 */
+	if (IS_ENABLED(CONFIG_MMU) && IS_ENABLED(CONFIG_VMALLOC_NOMMU) &&
+	    IS_ENABLED(CONFIG_MODULES)) {
+		max_pfn = max_low_pfn;
+		return;
+	}
+
 	/* Map in the area just after the brk now that kmalloc is about
 	 * to be turned on.
 	 */
 	brk_end = PAGE_ALIGN((unsigned long) sbrk(0));
 	map_memory(brk_end, __pa(brk_end), uml_reserved - brk_end, 1, 1,
 		   !IS_ENABLED(CONFIG_MMU));
+#ifdef CONFIG_UML_NOMMU_SAS
+	/* The early filter predates the final brk and excludes this prefix. */
+	if (brk_end < uml_reserved) {
+		int err = os_install_seccomp_ip_filter(brk_end + 1,
+						     uml_reserved + 1);
+
+		if (err)
+			panic("Cannot extend SAS syscall filter: %d", err);
+	}
+#endif
 	memblock_free((void *)brk_end, uml_reserved - brk_end);
 	uml_reserved = brk_end;
 	min_low_pfn = PFN_UP(__pa(uml_reserved));

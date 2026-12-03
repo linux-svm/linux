@@ -19,7 +19,20 @@ struct task_struct;
 
 struct mm_struct;
 
+#if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_64BIT)
+/* XSAVE/XRSTOR require a 64-byte-aligned per-task register image. */
+#define ARCH_MIN_TASKALIGN 64
+#endif
+
 struct thread_struct {
+	/* This task is waiting for its separate host userspace process. */
+	bool user_running;
+	/* Deferred SIGSYS text rewrite; consumed on this task's kernel stack. */
+	unsigned long zpoline_pending_ip;
+	/* Temporary INT3 used to emulate guest PTRACE_SINGLESTEP. */
+	unsigned long single_step_addr;
+	u8 single_step_opcode;
+	bool single_step_active;
 	struct pt_regs *segv_regs;
 	struct task_struct *prev_sched;
 	struct arch_thread arch;
@@ -34,7 +47,11 @@ struct thread_struct {
 	void *segv_continue;
 
 	/* Contains variable sized FP registers */
+#if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_64BIT)
+	struct pt_regs regs __aligned(64);
+#else
 	struct pt_regs regs;
+#endif
 };
 
 #define INIT_THREAD \
@@ -50,6 +67,9 @@ struct thread_struct {
  */
 extern unsigned long task_size;
 
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+#include <nommu-svm.h>
+#endif
 #define TASK_SIZE (task_size)
 
 #undef STACK_TOP
@@ -58,13 +78,21 @@ extern unsigned long task_size;
 extern unsigned long stacksizelim;
 
 #define STACK_ROOM	(stacksizelim)
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+#define STACK_TOP	((unsigned long)UM_NOMMU_SVM_ALIAS_BASE - 2 * PAGE_SIZE)
+#else
 #define STACK_TOP	(TASK_SIZE - 2 * PAGE_SIZE)
+#endif
 #define STACK_TOP_MAX	STACK_TOP
 
 /* This decides where the kernel will search for a free chunk of vm
  * space during mmap's.
  */
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+#define TASK_UNMAPPED_BASE	((unsigned long)UM_NOMMU_SVM_VA_BASE)
+#else
 #define TASK_UNMAPPED_BASE	(0x40000000)
+#endif
 
 extern void start_thread(struct pt_regs *regs, unsigned long entry, 
 			 unsigned long stack);

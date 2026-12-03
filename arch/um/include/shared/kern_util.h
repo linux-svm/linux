@@ -29,12 +29,14 @@ extern unsigned long segv(struct faultinfo fi, unsigned long ip,
 			  int is_user, struct uml_pt_regs *regs,
 			  void *mc);
 extern int handle_page_fault(unsigned long address, unsigned long ip,
-			     int is_write, int is_user, int *code_out);
+			     int is_write, int is_exec, int is_user, int *code_out);
 
 extern unsigned int do_IRQ(int irq, struct uml_pt_regs *regs);
 extern void initial_thread_cb(void (*proc)(void *), void *arg);
 
 extern void timer_handler(int sig, struct siginfo *unused_si, struct uml_pt_regs *regs);
+extern void uml_set_user_running(int running);
+void um_syscall_enter(void);
 
 extern void uml_pm_wake(void);
 
@@ -63,9 +65,18 @@ extern void segv_handler(int sig, struct siginfo *unused_si, struct uml_pt_regs 
 extern void winch(int sig, struct siginfo *unused_si, struct uml_pt_regs *regs,
 		  void *mc);
 extern void fatal_sigsegv(void) __attribute__ ((noreturn));
+extern void sigsys_handler(int sig, struct siginfo *si, struct uml_pt_regs *regs,
+			   void *mc);
 
 void um_idle_sleep(void);
 
 void kasan_map_memory(void *start, size_t len);
+
+#if !defined(CONFIG_MMU) || defined(CONFIG_UML_NOMMU_SAS)
+extern void nommu_relay_signal(void *ptr);
+#endif
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+void sas_defer_page_fault(void *ptr);
+#endif
 
 #endif

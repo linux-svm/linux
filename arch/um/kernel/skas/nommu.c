@@ -51,10 +51,13 @@ struct mm_id *current_mm_id(void)
 	return &this_runner()->mm_id;
 }
 
+#ifndef CONFIG_UML_SVM_GENERIC_MMU
 void current_mm_sync(void)
 {
 }
+#endif
 
+#ifndef CONFIG_UML_NOMMU_SAS
 static int __init nommu_start_runners(void)
 {
 	unsigned long long offset;
@@ -89,3 +92,4 @@ static int __init nommu_start_runners(void)
 	return 0;
 }
 arch_initcall(nommu_start_runners);
+#endif

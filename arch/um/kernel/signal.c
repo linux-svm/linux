@@ -13,6 +13,7 @@
 #include <frame_kern.h>
 #include <kern_util.h>
 #include <os.h>
+#include <nommu-svm.h>
 
 EXPORT_SYMBOL(block_signals);
 EXPORT_SYMBOL(unblock_signals);
@@ -79,6 +80,8 @@ static void handle_signal(struct ksignal *ksig, struct pt_regs *regs)
 	}
 
 	sp = PT_REGS_SP(regs);
+	if (IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU))
+		sp = uml_svm_alias_to_va(sp);
 	if ((ksig->ka.sa.sa_flags & SA_ONSTACK) && (sas_ss_flags(sp) == 0))
 		sp = current->sas_ss_sp + current->sas_ss_size;
 
@@ -88,6 +91,12 @@ static void handle_signal(struct ksignal *ksig, struct pt_regs *regs)
 	else
 #endif
 		err = setup_signal_stack_si(sp, ksig, regs, oldset);
+	if (!err && IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU)) {
+		PT_REGS_SP(regs) = uml_svm_va_to_alias(PT_REGS_SP(regs));
+		PT_REGS_IP(regs) = uml_svm_va_to_alias(PT_REGS_IP(regs));
+		PT_REGS_CX(regs) = uml_svm_va_to_alias(PT_REGS_CX(regs));
+		PT_REGS_DX(regs) = uml_svm_va_to_alias(PT_REGS_DX(regs));
+	}
 
 	signal_setup_done(err, ksig, singlestep);
 }

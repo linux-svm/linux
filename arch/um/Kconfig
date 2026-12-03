@@ -38,14 +38,14 @@ config UML
 	select ARCH_SUPPORTS_LTO_CLANG_THIN
 	select TRACE_IRQFLAGS_SUPPORT
 	select TTY # Needed for line.c
-	select HAVE_ARCH_VMAP_STACK if MMU
+	select HAVE_ARCH_VMAP_STACK if UML_HW_MMU
 	select HAVE_RUST
 	select ARCH_HAS_UBSAN
 	select HAVE_ARCH_TRACEHOOK
 	select HAVE_SYSCALL_TRACEPOINTS
 	select THREAD_INFO_IN_TASK
 	select SPARSE_IRQ
-	select UACCESS_MEMCPY if !MMU
+	select UACCESS_MEMCPY if !MMU && !SVM
 	select GENERIC_STRNLEN_USER if !MMU
 	select GENERIC_STRNCPY_FROM_USER if !MMU
 
@@ -54,6 +54,10 @@ config MMU
 	default y
 	help
 	  Turning this off allows a nommu build, say Y.
+
+# UML's conventional MMU path uses the host MMU.
+config UML_HW_MMU
+	def_bool MMU && !UML_SVM_GENERIC_MMU
 
 config UML_DMA_EMULATION
 	bool
@@ -283,6 +287,38 @@ config KASAN_SHADOW_OFFSET
 	  with anything. The default is 0x100000000000, which works even if mem is
 	  set to a large value. On low-memory systems, try 0x7fff8000, as it fits
 	  into the immediate of most instructions, improving performance.
+
+config UML_NOMMU_SAS
+	bool "NOMMU single address space support"
+	depends on !MMU || UML_SVM_GENERIC_MMU
+	default n
+	help
+	  Run NOMMU userspace in the UML host address space. This mode provides
+	  the host mapping model needed by software virtual memory aliases.
+	  Leave this disabled to use the standard NOMMU userspace runner.
+
+config ARCH_SUPPORTS_SVM
+	def_bool (UML_NOMMU_SAS && SVM_PAGETABLE && !SMP && !PREEMPTION) || (UML_SVM_GENERIC_MMU && !SMP)
+
+config UML_SVM_GENERIC_MMU
+	bool "SVM with generic MM on UML"
+	depends on MMU && !PREEMPTION && 64BIT
+	select UML_NOMMU_SAS
+	default n
+	help
+	  Use Linux's generic page tables for SVM while executing UML
+	  user code in the host process. Host mappings are synchronized
+	  with the active guest address space. This mode is limited to
+	  one virtual CPU because the host address space is shared.
+
+config UML_SVM_TABLE_KUNIT_TEST
+	bool "Test per-mm SVM table ownership in UML"
+	depends on SVM && KUNIT
+	default n
+	help
+	  Create two mm_structs and verify that their SVM page tables have
+	  separate backing and mappings, although they use the same reserved
+	  user alias slot. The test also switches the host alias between mm's.
 
 endmenu
 

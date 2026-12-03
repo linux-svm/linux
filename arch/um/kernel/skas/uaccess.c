@@ -43,22 +43,33 @@ pte_t *virt_to_pte(struct mm_struct *mm, unsigned long addr)
 	return pte_offset_kernel(pmd, addr);
 }
 
+static bool user_pte_usable(pte_t *pte, bool write)
+{
+	if (!pte || !pte_present(*pte))
+		return false;
+	if (IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU) &&
+	    (!pte_read(*pte) || !pte_young(*pte) || (write && !pte_dirty(*pte))))
+		return false;
+	return !write || pte_write(*pte);
+}
+
 static pte_t *maybe_map(unsigned long virt, int is_write)
 {
-	pte_t *pte = virt_to_pte(current->mm, virt);
+	pte_t *pte;
 	int err, dummy_code;
 
-	if ((pte == NULL) || !pte_present(*pte) ||
-	    (is_write && !pte_write(*pte))) {
-		err = handle_page_fault(virt, 0, is_write, 1, &dummy_code);
+	if (IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU))
+		virt = uml_svm_alias_to_va(virt);
+	pte = virt_to_pte(current->mm, virt);
+	if (!user_pte_usable(pte, is_write)) {
+		if (IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU) && faulthandler_disabled())
+			return NULL;
+		err = handle_page_fault(virt, 0, is_write, 0, 1, &dummy_code);
 		if (err)
 			return NULL;
 		pte = virt_to_pte(current->mm, virt);
 	}
-	if (!pte_present(*pte))
-		pte = NULL;
-
-	return pte;
+	return user_pte_usable(pte, is_write) ? pte : NULL;
 }
 
 static int do_op_one_page(unsigned long addr, int len, int is_write,
@@ -135,6 +146,7 @@ static long buffer_op(unsigned long addr, int len, int is_write,
 	return remain;
 }
 
+#ifndef CONFIG_UML_SVM_GENERIC_MMU
 static int copy_chunk_from_user(unsigned long from, int len, void *arg)
 {
 	unsigned long *to_ptr = arg, to = *to_ptr;
@@ -164,6 +176,7 @@ unsigned long raw_copy_to_user(void __user *to, const void *from, unsigned long 
 	return buffer_op((unsigned long) to, n, 1, copy_chunk_to_user, &from);
 }
 EXPORT_SYMBOL(raw_copy_to_user);
+#endif
 
 static int strncpy_chunk_from_user(unsigned long from, int len, void *arg)
 {
@@ -194,6 +207,7 @@ long strncpy_from_user(char *dst, const char __user *src, long count)
 }
 EXPORT_SYMBOL(strncpy_from_user);
 
+#ifndef CONFIG_UML_SVM_GENERIC_MMU
 static int clear_chunk(unsigned long addr, int len, void *unused)
 {
 	memset((void *) addr, 0, len);
@@ -205,6 +219,7 @@ unsigned long __clear_user(void __user *mem, unsigned long len)
 	return buffer_op((unsigned long) mem, len, 1, clear_chunk, NULL);
 }
 EXPORT_SYMBOL(__clear_user);
+#endif
 
 static int strnlen_chunk(unsigned long str, int len, void *arg)
 {
@@ -223,7 +238,7 @@ long strnlen_user(const char __user *str, long len)
 	int count = 0, n;
 
 	if (!access_ok(str, 1))
-		return -EFAULT;
+		return 0;
 	n = buffer_op((unsigned long) str, len, 0, strnlen_chunk, &count);
 	if (n == 0)
 		return count + 1;

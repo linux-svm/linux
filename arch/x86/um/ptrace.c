@@ -1,10 +1,263 @@
 // SPDX-License-Identifier: GPL-2.0
 
+#include <linux/mm.h>
+#include <linux/ptrace.h>
 #include <linux/sched.h>
 #include <linux/elf.h>
 #include <linux/regset.h>
+#include <linux/slab.h>
 #include <asm/user32.h>
 #include <asm/sigcontext.h>
+#include <asm/insn.h>
+#include <asm/processor-flags.h>
+
+#if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_64BIT)
+#include "nommu/syscalls.h"
+
+static long insn_signed_immediate(const struct insn *insn)
+{
+	switch (insn->immediate.nbytes) {
+	case 1:
+		return (s8)insn->immediate.value;
+	case 2:
+		return (s16)insn->immediate.value;
+	case 4:
+		return (s32)insn->immediate.value;
+	default:
+		return 0;
+	}
+}
+
+static long insn_signed_displacement(const struct insn *insn)
+{
+	switch (insn->displacement.nbytes) {
+	case 1:
+		return (s8)insn->displacement.value;
+	case 2:
+		return (s16)insn->displacement.value;
+	case 4:
+		return (s32)insn->displacement.value;
+	default:
+		return 0;
+	}
+}
+
+static unsigned long uml_nommu_x86_reg(struct task_struct *child,
+					       unsigned int reg)
+{
+	struct uml_pt_regs *regs = &child->thread.regs.regs;
+
+	switch (reg) {
+	case 0: return UPT_AX(regs);
+	case 1: return UPT_CX(regs);
+	case 2: return UPT_DX(regs);
+	case 3: return UPT_BX(regs);
+	case 4: return UPT_SP(regs);
+	case 5: return UPT_BP(regs);
+	case 6: return UPT_SI(regs);
+	case 7: return UPT_DI(regs);
+	case 8: return regs->gp[HOST_R8];
+	case 9: return regs->gp[HOST_R9];
+	case 10: return regs->gp[HOST_R10];
+	case 11: return regs->gp[HOST_R11];
+	case 12: return regs->gp[HOST_R12];
+	case 13: return regs->gp[HOST_R13];
+	case 14: return regs->gp[HOST_R14];
+	case 15: return regs->gp[HOST_R15];
+	default: return 0;
+	}
+}
+
+static unsigned long uml_nommu_indirect_target(struct task_struct *child,
+						struct insn *insn,
+						unsigned long sequential)
+{
+	u8 modrm = insn->modrm.value;
+	u8 mod = X86_MODRM_MOD(modrm);
+	u8 rm = X86_MODRM_RM(modrm);
+	u8 rex = insn->rex_prefix.value;
+	unsigned long address = 0, target;
+
+	if (mod == 3)
+		return uml_nommu_x86_reg(child, rm + 8 * !!X86_REX_B(rex));
+	if (insn->addr_bytes != 8)
+		return 0;
+
+	if (rm == 4) {
+		u8 sib = insn->sib.value;
+		u8 base = X86_SIB_BASE(sib);
+		u8 index = X86_SIB_INDEX(sib);
+
+		if (mod || base != 5)
+			address = uml_nommu_x86_reg(child,
+					base + 8 * !!X86_REX_B(rex));
+		if (index != 4 || X86_REX_X(rex))
+			address += uml_nommu_x86_reg(child,
+					 index + 8 * !!X86_REX_X(rex))
+				   << X86_SIB_SCALE(sib);
+	} else if (!mod && rm == 5) {
+		address = sequential;
+	} else {
+		address = uml_nommu_x86_reg(child,
+					    rm + 8 * !!X86_REX_B(rex));
+	}
+
+	address += insn_signed_displacement(insn);
+	if (access_process_vm(child, address, &target, sizeof(target),
+			      FOLL_FORCE) != sizeof(target))
+		return 0;
+	return target;
+}
+
+static bool x86_condition_true(u8 condition, unsigned long flags)
+{
+	bool cf = flags & X86_EFLAGS_CF;
+	bool pf = flags & X86_EFLAGS_PF;
+	bool zf = flags & X86_EFLAGS_ZF;
+	bool sf = flags & X86_EFLAGS_SF;
+	bool of = flags & X86_EFLAGS_OF;
+
+	switch (condition) {
+	case 0x0: return of;
+	case 0x1: return !of;
+	case 0x2: return cf;
+	case 0x3: return !cf;
+	case 0x4: return zf;
+	case 0x5: return !zf;
+	case 0x6: return cf || zf;
+	case 0x7: return !cf && !zf;
+	case 0x8: return sf;
+	case 0x9: return !sf;
+	case 0xa: return pf;
+	case 0xb: return !pf;
+	case 0xc: return sf != of;
+	case 0xd: return sf == of;
+	case 0xe: return zf || sf != of;
+	case 0xf: return !zf && sf == of;
+	}
+	return false;
+}
+
+static unsigned long uml_nommu_single_step_next(struct task_struct *child,
+						 struct insn *insn,
+						 unsigned long sequential)
+{
+	u8 opcode = insn->opcode.bytes[0];
+	unsigned long flags = UPT_EFLAGS(&child->thread.regs.regs);
+	unsigned long target;
+
+	/* Short and near conditional branches. */
+	if (opcode >= 0x70 && opcode <= 0x7f) {
+		if (x86_condition_true(opcode & 0xf, flags))
+			return sequential + insn_signed_immediate(insn);
+		return sequential;
+	}
+	if (opcode == 0x0f && insn->opcode.nbytes >= 2 &&
+	    insn->opcode.bytes[1] >= 0x80 && insn->opcode.bytes[1] <= 0x8f) {
+		if (x86_condition_true(insn->opcode.bytes[1] & 0xf, flags))
+			return sequential + insn_signed_immediate(insn);
+		return sequential;
+	}
+
+	/* Direct CALL and short/near JMP use a relative immediate. */
+	if (opcode == 0xe8 || opcode == 0xe9 || opcode == 0xeb)
+		return sequential + insn_signed_immediate(insn);
+
+	/* Indirect near CALL and JMP use the ModRM r/m operand. */
+	if (opcode == 0xff &&
+	    (X86_MODRM_REG(insn->modrm.value) == 2 ||
+	     X86_MODRM_REG(insn->modrm.value) == 4))
+		return uml_nommu_indirect_target(child, insn, sequential);
+
+	/* RET obtains its successor from the tracee's current stack. */
+	if (opcode == 0xc2 || opcode == 0xc3) {
+		unsigned long sp = UPT_SP(&child->thread.regs.regs);
+
+		if (access_process_vm(child, sp, &target, sizeof(target),
+				      FOLL_FORCE) == sizeof(target))
+			return target;
+	}
+
+	return sequential;
+}
+#endif
+
+void user_enable_single_step(struct task_struct *child)
+{
+	if (IS_ENABLED(CONFIG_UML_NOMMU_SAS) && IS_ENABLED(CONFIG_64BIT)) {
+		struct insn insn;
+		unsigned long ip = UPT_IP(&child->thread.regs.regs);
+		unsigned long next;
+		u8 bytes[MAX_INSN_SIZE];
+		u8 breakpoint = 0xcc;
+
+		child->thread.single_step_active = false;
+		if (access_process_vm(child, ip, bytes, sizeof(bytes),
+				      FOLL_FORCE) != sizeof(bytes))
+			return;
+		insn_init(&insn, bytes, sizeof(bytes), 1);
+		insn_get_length(&insn);
+		if (!insn.length)
+			return;
+		next = ip + insn.length;
+#if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_64BIT)
+		next = uml_nommu_single_step_next(child, &insn, next);
+#endif
+		if (!next || access_process_vm(child, next,
+						   &child->thread.single_step_opcode,
+						   sizeof(child->thread.single_step_opcode),
+						   FOLL_FORCE) != 1)
+			return;
+		if (access_process_vm(child, next, &breakpoint, sizeof(breakpoint),
+				      FOLL_FORCE | FOLL_WRITE) != 1)
+			return;
+		child->thread.single_step_addr = next;
+		child->thread.single_step_active = true;
+	}
+	set_tsk_thread_flag(child, TIF_SINGLESTEP);
+
+#ifdef SUBARCH_SET_SINGLESTEPPING
+	SUBARCH_SET_SINGLESTEPPING(child, 1);
+#endif
+}
+
+void user_disable_single_step(struct task_struct *child)
+{
+	if (child->thread.single_step_active) {
+		u8 opcode = child->thread.single_step_opcode;
+
+		access_process_vm(child, child->thread.single_step_addr,
+				  &opcode, sizeof(opcode),
+				  FOLL_FORCE | FOLL_WRITE);
+	}
+	clear_tsk_thread_flag(child, TIF_SINGLESTEP);
+	child->thread.single_step_active = false;
+
+#ifdef SUBARCH_SET_SINGLESTEPPING
+	SUBARCH_SET_SINGLESTEPPING(child, 0);
+#endif
+}
+
+#if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_64BIT)
+int uml_nommu_finish_single_step(int sig, int code,
+				 struct uml_pt_regs *regs)
+{
+	unsigned long address = current->thread.single_step_addr;
+	u8 opcode = current->thread.single_step_opcode;
+
+	if (!current->thread.single_step_active || sig != SIGTRAP ||
+	    code != SI_KERNEL || UPT_IP(regs) != address + 1)
+		return false;
+
+	current->thread.single_step_active = false;
+	clear_thread_flag(TIF_SINGLESTEP);
+	if (access_process_vm(current, address, &opcode, sizeof(opcode),
+			      FOLL_FORCE | FOLL_WRITE) != 1)
+		return false;
+	UPT_IP(regs) = address;
+	return true;
+}
+#endif
 
 #ifdef CONFIG_X86_32
 /*
@@ -218,8 +471,18 @@ static int generic_fpregs_get(struct task_struct *target,
 			      struct membuf to)
 {
 	void *fpregs = task_pt_regs(target)->regs.fp;
+	size_t size = regset->size * regset->n;
 
-	membuf_write(&to, fpregs, regset->size * regset->n);
+	if (regset->core_note_type == NT_X86_XSTATE && size >= 512) {
+		unsigned long long sw_reserved[6] = { host_xcr0 };
+
+		/* Signal return may leave signal-ABI metadata in this area. */
+		membuf_write(&to, fpregs, 464);
+		membuf_write(&to, sw_reserved, sizeof(sw_reserved));
+		membuf_write(&to, (char *)fpregs + 512, size - 512);
+	} else {
+		membuf_write(&to, fpregs, size);
+	}
 	return 0;
 }
 
@@ -230,8 +493,26 @@ static int generic_fpregs_set(struct task_struct *target,
 {
 	void *fpregs = task_pt_regs(target)->regs.fp;
 
+#if defined(CONFIG_UML_NOMMU_SAS) && defined(CONFIG_64BIT)
+	void *image = kmemdup(fpregs, host_fp_size, GFP_KERNEL);
+	int ret;
+
+	if (!image)
+		return -ENOMEM;
+	ret = user_regset_copyin(&pos, &count, &kbuf, &ubuf,
+				image, 0, regset->size * regset->n);
+	if (!ret && regset->core_note_type == NT_PRFPREG && host_fp_size > 512)
+		((u64 *)((char *)image + 512))[0] |= 3;
+	if (!ret)
+		ret = arch_validate_guest_fp(image);
+	if (!ret)
+		memcpy(fpregs, image, host_fp_size);
+	kfree(image);
+	return ret;
+#else
 	return user_regset_copyin(&pos, &count, &kbuf, &ubuf,
 				  fpregs, 0, regset->size * regset->n);
+#endif
 }
 
 static struct user_regset uml_regsets[] __ro_after_init = {

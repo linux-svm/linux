@@ -5,6 +5,7 @@
  * Licensed under the GPL
  */
 
+#include <linux/mman.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/syscalls.h>
@@ -45,7 +46,7 @@ SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 	return arch_prctl(current, option, (unsigned long __user *) arg2);
 }
 
-void arch_switch_to(struct task_struct *to)
+__weak void arch_switch_to(struct task_struct *to)
 {
 	/*
 	 * Nothing needs to be done on x86_64.
@@ -57,8 +58,17 @@ SYSCALL_DEFINE6(mmap, unsigned long, addr, unsigned long, len,
 		unsigned long, prot, unsigned long, flags,
 		unsigned long, fd, unsigned long, off)
 {
+	unsigned long ret;
+
 	if (off & ~PAGE_MASK)
 		return -EINVAL;
 
-	return ksys_mmap_pgoff(addr, len, prot, flags, fd, off >> PAGE_SHIFT);
+	if (IS_ENABLED(CONFIG_UML_SVM_GENERIC_MMU) && !(flags & MAP_FIXED_NOREPLACE))
+		addr = uml_svm_alias_to_va(addr);
+	ret = ksys_mmap_pgoff(addr, len, prot, flags, fd, off >> PAGE_SHIFT);
+#if defined(CONFIG_SVM) && defined(CONFIG_UML_SVM_GENERIC_MMU)
+	if (!current->mm->svm_l1_tls_valid)
+		ret = uml_svm_va_to_alias(ret);
+#endif
+	return ret;
 }

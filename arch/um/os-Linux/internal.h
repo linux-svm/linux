@@ -6,6 +6,13 @@
 #include <stub-data.h>
 #include <signal.h>
 
+/* SAS switches FS between the guest and the single saved host FS base.
+ * Keep host-side state process-global until SAS has per-thread host FS.
+ */
+#ifdef CONFIG_UML_NOMMU_SAS
+#define __thread
+#endif
+
 /*
  * elf_aux.c
  */

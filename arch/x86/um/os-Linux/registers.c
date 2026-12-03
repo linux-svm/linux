@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ptrace.h>
 #ifdef __i386__
 #include <sys/user.h>
@@ -20,6 +21,7 @@
 
 static unsigned long ptrace_regset;
 unsigned long host_fp_size;
+unsigned long long host_xcr0;
 
 int get_fp_registers(int pid, unsigned long *regs)
 {
@@ -75,6 +77,10 @@ int arch_init_registers(int pid)
 		if (ret)
 			ret = -errno;
 	}
+
+	/* NT_X86_XSTATE exports the enabled-feature mask at legacy offset 464. */
+	if (!ret && ptrace_regset == NT_X86_XSTATE && iov.iov_len >= 512)
+		memcpy(&host_xcr0, (char *)iov.iov_base + 464, sizeof(host_xcr0));
 
 	munmap(iov.iov_base, 2 * 1024 * 1024);
 

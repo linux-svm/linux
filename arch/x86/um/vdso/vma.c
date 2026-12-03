@@ -21,13 +21,24 @@ static int __init init_vdso(void)
 {
 	BUG_ON(vdso_end - vdso_start > PAGE_SIZE);
 
+#ifdef CONFIG_NOMMU_SVM
+	/*
+	 * not implemented yet
+	 * The VDSO page is not yet mapped into the SVM address space.
+	 * Do not publish its native page_address() through AT_SYSINFO_EHDR.
+	 */
+	return 0;
+#endif
+
 	um_vdso = alloc_page(GFP_KERNEL);
 	if (!um_vdso)
 		panic("Cannot allocate vdso\n");
 
 	copy_page(page_address(um_vdso), vdso_start);
 
-#ifdef CONFIG_MMU
+#if defined(CONFIG_UML_SVM_GENERIC_MMU)
+	um_vdso_addr = UM_NOMMU_SVM_ALIAS_BASE - PAGE_SIZE;
+#elif defined(CONFIG_MMU)
 	um_vdso_addr = task_size - PAGE_SIZE;
 #else
 	/* this is fine with NOMMU as everything is accessible */

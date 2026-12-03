@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
@@ -17,6 +18,8 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <asm/unistd.h>
+#include <sys/syscall.h>   /* For SYS_xxx definitions */
+#include <linux/threads.h>
 #include <init.h>
 #include <longjmp.h>
 #include <os.h>
@@ -82,20 +85,77 @@ int os_getpid(void)
 	return syscall(__NR_getpid);
 }
 
-int os_map_memory(void *virt, int fd, unsigned long long off, unsigned long len,
-		  int r, int w, int x)
+static int __os_map_memory(void *virt, int fd, unsigned long long off,
+			unsigned long len, int r, int w, int x, int anon,
+			bool replace)
 {
 	void *loc;
 	int prot;
+	int flags;
 
 	prot = (r ? PROT_READ : 0) | (w ? PROT_WRITE : 0) |
 		(x ? PROT_EXEC : 0);
 
-	loc = mmap64((void *) virt, len, prot, MAP_SHARED | MAP_FIXED,
-		     fd, off);
+	flags = MAP_SHARED | (replace ? MAP_FIXED : MAP_FIXED_NOREPLACE);
+	if (anon)
+		flags |= MAP_ANONYMOUS;
+
+	loc = mmap64(virt, len, prot, flags, fd, off);
 	if (loc == MAP_FAILED)
 		return -errno;
+	if (loc != virt) {
+		munmap(loc, len);
+		return -EEXIST;
+	}
+
 	return 0;
+}
+
+int os_map_memory(void *virt, int fd, unsigned long long off, unsigned long len,
+		  int r, int w, int x)
+{
+	/* Physical RAM must match phys_mapping(), including reclaimed brk pages. */
+	return __os_map_memory(virt, fd, off, len, r, w, x,
+			       IS_ENABLED(CONFIG_UML_NOMMU_SAS) && fd < 0, true);
+}
+
+int os_map_memory_file(void *virt, int fd, unsigned long long off,
+		unsigned long len, int r, int w, int x)
+{
+	return __os_map_memory(virt, fd, off, len, r, w, x, 0, true);
+}
+
+int os_map_memory_noreplace(void *virt, int fd, unsigned long long off,
+			    unsigned long len, int r, int w, int x)
+{
+	return __os_map_memory(virt, fd, off, len, r, w, x,
+			       IS_ENABLED(CONFIG_UML_NOMMU_SAS) && fd < 0, false);
+}
+
+/* Caller pins private guest backing and excludes concurrent instruction fetch. */
+int os_patch_memory_file(int fd, unsigned long long off,
+			 const void *expected, const void *replacement,
+			 unsigned int size)
+{
+	unsigned int offset = off % UM_KERN_PAGE_SIZE;
+	void *alias;
+	int ret;
+
+	if (!size || size > UM_KERN_PAGE_SIZE - offset)
+		return -EINVAL;
+	/* Never change permissions on guest text or write through its RX address. */
+	alias = mmap64(NULL, UM_KERN_PAGE_SIZE, PROT_READ | PROT_WRITE,
+		       MAP_SHARED, fd, off - offset);
+	if (alias == MAP_FAILED)
+		return -errno;
+	ret = -EAGAIN;
+	if (!memcmp(alias + offset, expected, size)) {
+		memcpy(alias + offset, replacement, size);
+		ret = 0;
+	}
+	if (munmap(alias, UM_KERN_PAGE_SIZE) < 0)
+		return -errno;
+	return ret;
 }
 
 int os_protect_memory(void *addr, unsigned long len, int r, int w, int x)
@@ -116,6 +176,23 @@ int os_unmap_memory(void *addr, int len)
 	err = munmap(addr, len);
 	if (err < 0)
 		return -errno;
+	return 0;
+}
+
+int os_reserve_memory(void *addr, unsigned long len, int replace)
+{
+	void *mapped;
+	int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+
+	flags |= replace ? MAP_FIXED : MAP_FIXED_NOREPLACE;
+	mapped = mmap(addr, len, PROT_NONE, flags, -1, 0);
+	if (mapped == MAP_FAILED)
+		return -errno;
+	/* Old hosts may ignore MAP_FIXED_NOREPLACE. Never accept relocation. */
+	if (mapped != addr) {
+		munmap(mapped, len);
+		return -EEXIST;
+	}
 	return 0;
 }
 
@@ -168,6 +245,11 @@ out_close:
 	close(fd);
 out:
 	return ok;
+}
+
+int os_arch_prctl(int pid, int option, unsigned long *arg2)
+{
+	return syscall(SYS_arch_prctl, option, arg2);
 }
 
 void init_new_thread_signals(void)

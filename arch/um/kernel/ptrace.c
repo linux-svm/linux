@@ -4,31 +4,15 @@
  */
 
 #include <linux/audit.h>
+#include <linux/mm.h>
 #include <linux/ptrace.h>
 #include <linux/sched.h>
 #include <linux/uaccess.h>
 #include <asm/ptrace-abi.h>
+#include <kern_util.h>
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/syscalls.h>
-
-void user_enable_single_step(struct task_struct *child)
-{
-	set_tsk_thread_flag(child, TIF_SINGLESTEP);
-
-#ifdef SUBARCH_SET_SINGLESTEPPING
-	SUBARCH_SET_SINGLESTEPPING(child, 1);
-#endif
-}
-
-void user_disable_single_step(struct task_struct *child)
-{
-	clear_tsk_thread_flag(child, TIF_SINGLESTEP);
-
-#ifdef SUBARCH_SET_SINGLESTEPPING
-	SUBARCH_SET_SINGLESTEPPING(child, 0);
-#endif
-}
 
 /*
  * Called by kernel/ptrace.c when detaching..
@@ -64,14 +48,15 @@ long arch_ptrace(struct task_struct *child, long request,
 #ifdef PTRACE_GETREGS
 	case PTRACE_GETREGS: { /* Get all gp regs from the child. */
 		if (!access_ok(p, MAX_REG_OFFSET)) {
-			ret = -EIO;
+			ret = -EFAULT;
 			break;
 		}
 		for ( i = 0; i < MAX_REG_OFFSET; i += sizeof(long) ) {
-			__put_user(getreg(child, i), p);
+			ret = __put_user(getreg(child, i), p);
+			if (ret)
+				break;
 			p++;
 		}
-		ret = 0;
 		break;
 	}
 #endif
@@ -79,15 +64,18 @@ long arch_ptrace(struct task_struct *child, long request,
 	case PTRACE_SETREGS: { /* Set all gp regs in the child. */
 		unsigned long tmp = 0;
 		if (!access_ok(p, MAX_REG_OFFSET)) {
-			ret = -EIO;
+			ret = -EFAULT;
 			break;
 		}
 		for ( i = 0; i < MAX_REG_OFFSET; i += sizeof(long) ) {
-			__get_user(tmp, p);
-			putreg(child, i, tmp);
+			ret = __get_user(tmp, p);
+			if (ret)
+				break;
+			ret = putreg(child, i, tmp);
+			if (ret)
+				break;
 			p++;
 		}
-		ret = 0;
 		break;
 	}
 #endif

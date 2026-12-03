@@ -133,6 +133,14 @@ static inline int pte_write(pte_t pte)
 	       !(pte_get_bits(pte, _PAGE_PROTNONE)));
 }
 
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+#define pte_access_permitted pte_access_permitted
+static inline bool pte_access_permitted(pte_t pte, bool write)
+{
+	return pte_present(pte) && pte_read(pte) && (!write || pte_write(pte));
+}
+#endif
+
 static inline int pte_dirty(pte_t pte)
 {
 	return pte_get_bits(pte, _PAGE_DIRTY);
@@ -249,7 +257,7 @@ static inline void set_ptes(struct mm_struct *mm, unsigned long addr,
 		if (--nr == 0)
 			break;
 		ptep++;
-		pte = __pte(pte_val(pte) + (nr << PFN_PTE_SHIFT));
+		pte = __pte(pte_val(pte) + PAGE_SIZE);
 	}
 
 	um_tlb_mark_sync(mm, addr, addr + length);

@@ -477,6 +477,15 @@ void __init linux_main(int argc, char **argv, char **envp)
 		virtmem_size = avail;
 	end_vm = start_vm + virtmem_size;
 
+#ifdef CONFIG_UML_SVM_GENERIC_MMU
+	/* ASLR can place host libraries below the host stack's PGD boundary. */
+	if (os_find_first_host_mapping(end_vm, &host_task_size))
+		panic("SAS: cannot determine the host mapping boundary");
+	task_size = min(task_size, host_task_size & PGDIR_MASK);
+	if (task_size <= end_vm)
+		panic("SAS: host mappings leave no guest address space");
+#endif
+
 	if (virtmem_size < physmem_size)
 		os_info("Kernel virtual memory size shrunk to %lu bytes\n",
 			virtmem_size);
@@ -511,6 +520,11 @@ void __init setup_arch(char **cmdline_p)
 		add_bootloader_randomness(rng_seed, sizeof(rng_seed));
 		memzero_explicit(rng_seed, sizeof(rng_seed));
 	}
+
+	/* install seccomp filter */
+#ifdef CONFIG_UML_NOMMU_SAS
+	os_setup_seccomp();
+#endif
 }
 
 void __init arch_cpu_finalize_init(void)

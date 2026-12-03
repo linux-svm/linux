@@ -148,6 +148,22 @@ static struct _fpstate *get_fpstate(struct stub_data *data,
 	return res;
 }
 
+/*
+ * The FXSAVE software-reserved bytes have different ABIs: signal frames
+ * contain FP_XSTATE_MAGIC1 and sizes, while NT_X86_XSTATE stores XCR0 there.
+ * Copy architectural state without replacing either destination's metadata.
+ */
+static void copy_fpstate_arch(void *to, const void *from, size_t size)
+{
+	size_t reserved = offsetof(struct _fpstate_64, sw_reserved);
+	size_t extended = sizeof(struct _fpstate_64);
+
+	memcpy(to, from, reserved);
+	if (size > extended)
+		memcpy((char *)to + extended, (const char *)from + extended,
+		       size - extended);
+}
+
 int get_stub_state(struct uml_pt_regs *regs, struct stub_data *data,
 		   unsigned long *fp_size_out)
 {
@@ -173,13 +189,17 @@ int get_stub_state(struct uml_pt_regs *regs, struct stub_data *data,
 	xstate_size = fp_size;
 #endif
 
-	if (fp_size_out)
+	if (fp_size_out) {
+		/* Seccomp startup obtains its initial FP description here. */
 		*fp_size_out = xstate_size;
+		host_xcr0 = fpstate_stub->sw_reserved.magic1 == FP_XSTATE_MAGIC1 ?
+			fpstate_stub->sw_reserved.xfeatures : 0;
+	}
 
 	if (xstate_size > host_fp_size)
 		return -ENOSPC;
 
-	memcpy(&regs->fp, xstate_stub, xstate_size);
+	copy_fpstate_arch(regs->fp, xstate_stub, xstate_size);
 
 	/* We do not need to read the x86_64 FS_BASE/GS_BASE registers as
 	 * we do not permit userspace to set them directly.
@@ -237,7 +257,7 @@ int set_stub_state(struct uml_pt_regs *regs, struct stub_data *data,
 	xstate_size = fp_size;
 #endif
 
-	memcpy(xstate_stub, &regs->fp, xstate_size);
+	copy_fpstate_arch(xstate_stub, regs->fp, xstate_size);
 
 #ifdef __i386__
 	/*
