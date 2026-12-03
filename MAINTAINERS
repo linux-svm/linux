@@ -11172,6 +11172,7 @@ T:	git git://git.kernel.org/pub/scm/linux/kernel/git/kees/linux.git for-next/har
 F:	Documentation/kbuild/gcc-plugins.rst
 F:	scripts/Makefile.gcc-plugins
 F:	scripts/gcc-plugins/
+F:	tools/testing/selftests/nommu/nommu_svm_bitfield_rebase*
 
 GCOV BASED KERNEL PROFILING
 M:	Peter Oberparleiter <oberpar@linux.ibm.com>
@@ -17479,6 +17480,7 @@ S:	Maintained
 W:	http://www.linux-mm.org
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/akpm/mm
 T:	quilt git://git.kernel.org/pub/scm/linux/kernel/git/akpm/25-new
+F:	include/linux/svm_relro.h
 F:	mm/
 F:	tools/mm/
 
@@ -29273,6 +29275,7 @@ W:	http://user-mode-linux.sourceforge.net
 Q:	https://patchwork.ozlabs.org/project/linux-um/list/
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/uml/linux.git next
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/uml/linux.git fixes
+F:	.github/workflows/svm-uml.yml
 F:	Documentation/virt/uml/
 F:	arch/um/
 F:	arch/x86/um/
