@@ -8,7 +8,7 @@
 #include <errno.h>
 #include <string.h>
 #include <limits.h>
-#include "kselftest.h"
+#include "kselftest_time.h"
 #include "nommu.h"
 
 #include <sys/vfs.h>
@@ -256,9 +256,9 @@ int main(int argc, char **argv)
 	else
 		ksft_print_msg("Running MMAP test criteria under MMU architecture\n");
 
-	test_map_fixed();
+	ksft_time_case(test_map_fixed());
 	for (i = 0; i < (int)ARRAY_SIZE(test_cases); i++)
-		run_mapping_matrix_test(&test_cases[i]);
+		ksft_time_case(run_mapping_matrix_test(&test_cases[i]));
 
 	ksft_finished();
 }
