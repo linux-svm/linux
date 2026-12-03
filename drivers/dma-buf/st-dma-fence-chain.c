@@ -5,6 +5,7 @@
  */
 
 #include <kunit/test.h>
+#include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/dma-fence.h>
 #include <linux/dma-fence-chain.h>
@@ -98,6 +99,7 @@ struct fence_chains {
 	struct dma_fence **chains;
 
 	struct dma_fence *tail;
+	struct completion waiter_started;
 };
 
 static uint64_t seqno_inc(unsigned int i)
@@ -122,6 +124,7 @@ static int fence_chains_init(struct fence_chains *fc, unsigned int count,
 	}
 
 	fc->tail = NULL;
+	init_completion(&fc->waiter_started);
 	for (i = 0; i < count; i++) {
 		fc->fences[i] = mock_fence();
 		if (!fc->fences[i]) {
@@ -528,6 +531,7 @@ static int __wait_fence_chains(void *arg)
 {
 	struct fence_chains *fc = arg;
 
+	complete(&fc->waiter_started);
 	if (dma_fence_wait(fc->tail, false))
 		return -EIO;
 
@@ -550,7 +554,7 @@ static void test_wait_forward(struct kunit *test)
 		goto err;
 	}
 	get_task_struct(tsk);
-	yield_to(tsk, true);
+	wait_for_completion(&fc.waiter_started);
 
 	for (i = 0; i < fc.chain_length; i++)
 		dma_fence_signal(fc.fences[i]);
@@ -578,7 +582,7 @@ static void test_wait_backward(struct kunit *test)
 		goto err;
 	}
 	get_task_struct(tsk);
-	yield_to(tsk, true);
+	wait_for_completion(&fc.waiter_started);
 
 	for (i = fc.chain_length; i--; )
 		dma_fence_signal(fc.fences[i]);
@@ -624,7 +628,7 @@ static void test_wait_random(struct kunit *test)
 		goto err;
 	}
 	get_task_struct(tsk);
-	yield_to(tsk, true);
+	wait_for_completion(&fc.waiter_started);
 
 	for (i = 0; i < fc.chain_length; i++)
 		dma_fence_signal(fc.fences[i]);
